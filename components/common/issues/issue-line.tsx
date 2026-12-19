@@ -152,7 +152,7 @@ export const IssueLine = memo(function IssueLine({
                                  {issue.identifier}
                               </span>
                            )}
-                           <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-foreground">
+                           <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">
                               {issue.title}
                            </span>
                            {issue.environment === 'production' && <ProductionEnvironmentBadge />}

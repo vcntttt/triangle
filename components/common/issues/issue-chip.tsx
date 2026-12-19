@@ -6,7 +6,7 @@ export const issueChipClassName =
 
 // Row metadata chips (labels, project): quiet outline; rows clip whole chips that don't fit instead of squeezing them.
 export const issueMetaChipClassName =
-   'h-[22px] max-w-40 shrink-0 rounded-full px-2 border-input bg-transparent text-xs font-[450] text-muted-foreground hover:bg-transparent';
+   'h-6 max-w-40 shrink-0 rounded-full px-2.5 border-input bg-transparent text-xs font-[450] text-muted-foreground hover:bg-transparent';
 
 export const issueChipIconClassName = 'size-3.5 shrink-0 text-muted-foreground';
 

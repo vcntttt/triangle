@@ -81,7 +81,7 @@ export function GroupIssues({
          <div
             className={cn(
                'sticky top-0 z-10 w-full bg-card',
-               isViewTypeGrid ? 'h-[46px] rounded-t-lg' : 'h-[34px]'
+               isViewTypeGrid ? 'h-[48px] rounded-t-lg' : 'h-9'
             )}
          >
             <div
@@ -112,8 +112,10 @@ export function GroupIssues({
                      )}
                   </Button>
                   <status.icon />
-                  <span className="text-xs font-medium text-card-foreground">{status.name}</span>
-                  <span className="text-xs font-[450] leading-none tabular-nums text-muted-foreground/75">
+                  <span className="text-[13px] font-medium text-card-foreground">
+                     {status.name}
+                  </span>
+                  <span className="text-[13px] font-[450] leading-none tabular-nums text-muted-foreground/75">
                      {count}
                   </span>
                </div>
