@@ -374,7 +374,7 @@ export function IssueDetail({
 
    if (!presentationIssue) {
       return (
-         <div className="flex h-full items-center justify-center p-8 text-center bg-background">
+         <div className="flex h-full items-center justify-center bg-container p-8 text-center">
             <div className="space-y-2">
                <h3 className="text-lg font-semibold">Issue not found</h3>
                <p className="text-sm text-muted-foreground">
@@ -598,7 +598,7 @@ export function IssueDetail({
    );
 
    return (
-      <div className="flex h-full flex-col bg-background">
+      <div className="flex h-full flex-col bg-container">
          <div className="flex items-center justify-between px-4 h-10 border-b border-border">
             <div className="flex items-center gap-3 min-w-0">
                <SidebarTrigger className="inline-flex lg:hidden" />

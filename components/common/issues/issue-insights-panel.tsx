@@ -83,7 +83,7 @@ export function IssueInsightsPanel({
    const maxStatusCount = Math.max(...statusCounts.map((status) => status.count), 1);
 
    return (
-      <aside className="flex h-full min-w-0 flex-col border-l border-border/60 bg-background">
+      <aside className="flex h-full min-w-0 flex-col border-l border-border bg-container">
          <div className="flex shrink-0 items-center justify-between border-b px-4 py-3">
             <div>
                <p className="text-sm font-medium">Insights</p>

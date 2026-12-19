@@ -80,23 +80,20 @@ export function GroupIssues({
       >
          <div
             className={cn(
-               'sticky top-0 z-10 bg-container w-full',
-               isViewTypeGrid ? 'rounded-t-md h-[50px]' : 'h-10'
+               'sticky top-0 z-10 w-full bg-card',
+               isViewTypeGrid ? 'h-[46px] rounded-t-lg' : 'h-[34px]'
             )}
          >
             <div
                className={cn(
-                  'w-full h-full flex items-center justify-between',
-                  isViewTypeGrid ? 'px-3' : 'px-6'
+                  'flex h-full w-full items-center justify-between',
+                  isViewTypeGrid ? 'px-3' : 'px-5'
                )}
-               style={{
-                  backgroundColor: isViewTypeGrid ? `${status.color}10` : `${status.color}06`,
-               }}
             >
                <div className="flex items-center gap-2">
                   <Button
                      type="button"
-                     className="size-6"
+                     className="size-6 text-muted-foreground hover:text-foreground"
                      size="icon"
                      variant="ghost"
                      aria-expanded={!isCollapsed}
@@ -109,14 +106,16 @@ export function GroupIssues({
                      onClick={onToggleStatusCollapse}
                   >
                      {isCollapsed ? (
-                        <ChevronRight className="size-4" />
+                        <ChevronRight className="size-3.5" />
                      ) : (
-                        <ChevronDown className="size-4" />
+                        <ChevronDown className="size-3.5" />
                      )}
                   </Button>
                   <status.icon />
-                  <span className="text-sm font-normal">{status.name}</span>
-                  <span className="text-sm leading-none text-muted-foreground">{count}</span>
+                  <span className="text-xs font-medium text-card-foreground">{status.name}</span>
+                  <span className="text-xs font-[450] leading-none tabular-nums text-muted-foreground/75">
+                     {count}
+                  </span>
                </div>
 
                {allowCreate ? (
@@ -136,7 +135,7 @@ export function GroupIssues({
          </div>
 
          {!isCollapsed && viewType === 'list' ? (
-            <div className="space-y-0">
+            <div className="space-y-px py-1">
                {listRows.map(({ issue, nestingLevel, childrenCount, completedChildrenCount }) => (
                   <IssueLine
                      key={issue.id}

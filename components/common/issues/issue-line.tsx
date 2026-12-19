@@ -87,15 +87,15 @@ export const IssueLine = memo(function IssueLine({
                   aria-pressed={isBulkSelected}
                   tabIndex={0}
                   className={cn(
-                     'group relative w-full flex items-center justify-start min-h-10 px-6 py-1 hover:bg-sidebar/50 cursor-pointer border-l-2 border-transparent',
-                     isBulkSelected && 'border-l-primary bg-primary/5 hover:bg-primary/10',
-                     isActive && 'bg-accent/70 hover:bg-accent/70',
+                     'group relative mx-2 flex min-h-11 w-[calc(100%-1rem)] cursor-pointer items-center justify-start rounded-lg px-4 py-1.5 transition-colors duration-150 hover:bg-popover',
+                     isBulkSelected && 'bg-ring/12 ring-1 ring-inset ring-ring/40 hover:bg-ring/18',
+                     isActive && 'bg-accent/80 hover:bg-accent/80',
                      isActive &&
                         isBulkSelected &&
-                        'border-l-primary bg-accent/80 hover:bg-accent/80'
+                        'bg-ring/20 ring-1 ring-inset ring-ring/50 hover:bg-ring/20'
                   )}
                   style={{
-                     paddingLeft: `${24 + nestingLevel * 22}px`,
+                     paddingLeft: `${20 + nestingLevel * 22}px`,
                   }}
                >
                   <Checkbox
@@ -148,11 +148,11 @@ export const IssueLine = memo(function IssueLine({
                      <div className="min-w-0 w-full">
                         <div className="flex items-center gap-2 min-w-0">
                            {visibleProperties.identifier && (
-                              <span className="shrink-0 text-xs font-normal leading-5 text-muted-foreground">
+                              <span className="shrink-0 font-mono text-xs font-[450] leading-5 text-muted-foreground">
                                  {issue.identifier}
                               </span>
                            )}
-                           <span className="min-w-0 truncate text-sm font-medium leading-5 hover:underline">
+                           <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-foreground">
                               {issue.title}
                            </span>
                            {issue.environment === 'production' && <ProductionEnvironmentBadge />}
