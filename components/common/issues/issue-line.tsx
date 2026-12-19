@@ -148,11 +148,11 @@ export const IssueLine = memo(function IssueLine({
                      <div className="min-w-0 w-full">
                         <div className="flex items-center gap-2 min-w-0">
                            {visibleProperties.identifier && (
-                              <span className="shrink-0 text-xs font-normal leading-none tabular-nums text-muted-foreground">
+                              <span className="shrink-0 text-xs font-normal leading-4 tabular-nums text-muted-foreground">
                                  {issue.identifier}
                               </span>
                            )}
-                           <span className="min-w-0 truncate text-sm font-medium leading-none text-foreground">
+                           <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">
                               {issue.title}
                            </span>
                            {issue.environment === 'production' && <ProductionEnvironmentBadge />}
