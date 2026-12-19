@@ -2,6 +2,7 @@ import type React from 'react';
 import {
    Activity,
    Box,
+   Home,
    Layers,
    Settings,
    FolderKanban,
@@ -377,6 +378,7 @@ export const health: Health[] = [
 ];
 
 export const workspaceItems: SidebarItem[] = [
+   { name: 'Home', url: '/home', icon: Home },
    { name: 'Issues', url: '/issues', icon: FolderKanban },
    { name: 'My work', url: '/my-work', icon: BriefcaseBusiness },
    { name: 'Projects', url: '/projects', icon: Box },

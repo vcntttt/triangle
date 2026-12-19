@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as OrgIdRouteImport } from './routes/$orgId'
 import { Route as ExperimentsRouteImport } from './routes/experiments'
+import { Route as HomeRouteImport } from './routes/home'
 import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as IssuesRouteImport } from './routes/issues'
 import { Route as McpRouteImport } from './routes/mcp'
@@ -45,6 +46,11 @@ const OrgIdRoute = OrgIdRouteImport.update({
 const ExperimentsRoute = ExperimentsRouteImport.update({
   id: '/experiments',
   path: '/experiments',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HomeRoute = HomeRouteImport.update({
+  id: '/home',
+  path: '/home',
   getParentRoute: () => rootRouteImport,
 } as any)
 const InboxRoute = InboxRouteImport.update({
@@ -148,6 +154,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/$orgId': typeof OrgIdRouteWithChildren
   '/experiments': typeof ExperimentsRoute
+  '/home': typeof HomeRoute
   '/inbox': typeof InboxRoute
   '/issues': typeof IssuesRouteWithChildren
   '/mcp': typeof McpRoute
@@ -172,6 +179,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/$orgId': typeof OrgIdRouteWithChildren
   '/experiments': typeof ExperimentsRoute
+  '/home': typeof HomeRoute
   '/inbox': typeof InboxRoute
   '/mcp': typeof McpRoute
   '/my-work': typeof MyWorkRoute
@@ -195,6 +203,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/$orgId': typeof OrgIdRouteWithChildren
   '/experiments': typeof ExperimentsRoute
+  '/home': typeof HomeRoute
   '/inbox': typeof InboxRoute
   '/issues': typeof IssuesRouteWithChildren
   '/mcp': typeof McpRoute
@@ -221,6 +230,7 @@ export interface FileRouteTypes {
     | '/'
     | '/$orgId'
     | '/experiments'
+    | '/home'
     | '/inbox'
     | '/issues'
     | '/mcp'
@@ -245,6 +255,7 @@ export interface FileRouteTypes {
     | '/'
     | '/$orgId'
     | '/experiments'
+    | '/home'
     | '/inbox'
     | '/mcp'
     | '/my-work'
@@ -267,6 +278,7 @@ export interface FileRouteTypes {
     | '/'
     | '/$orgId'
     | '/experiments'
+    | '/home'
     | '/inbox'
     | '/issues'
     | '/mcp'
@@ -292,6 +304,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   OrgIdRoute: typeof OrgIdRouteWithChildren
   ExperimentsRoute: typeof ExperimentsRoute
+  HomeRoute: typeof HomeRoute
   InboxRoute: typeof InboxRoute
   IssuesRoute: typeof IssuesRouteWithChildren
   McpRoute: typeof McpRoute
@@ -322,6 +335,13 @@ declare module '@tanstack/react-router' {
       path: '/experiments'
       fullPath: '/experiments'
       preLoaderRoute: typeof ExperimentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/home': {
+      id: '/home'
+      path: '/home'
+      fullPath: '/home'
+      preLoaderRoute: typeof HomeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/inbox': {
@@ -525,6 +545,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   OrgIdRoute: OrgIdRouteWithChildren,
   ExperimentsRoute: ExperimentsRoute,
+  HomeRoute: HomeRoute,
   InboxRoute: InboxRoute,
   IssuesRoute: IssuesRouteWithChildren,
   McpRoute: McpRoute,

@@ -14,10 +14,12 @@ import { Switch } from '@/components/ui/switch';
 import { useViewerCommands, useViewerPreferences } from '@/src/data/viewer';
 
 const sidebarItems = [
+   { id: 'home', name: 'Home' },
    { id: 'issues', name: 'Issues' },
    { id: 'my-work', name: 'My work' },
    { id: 'projects', name: 'Projects' },
    { id: 'pulse', name: 'Pulse' },
+   { id: 'experiments', name: 'Experiments' },
    { id: 'settings', name: 'Settings' },
 ] as const;
 

@@ -25,6 +25,7 @@ export interface ProjectListItem {
    name: string;
    slug: string;
    key: string;
+   source?: 'internal' | 'external';
    subtitle: string | null;
    description: string | null;
    iconType: string;
