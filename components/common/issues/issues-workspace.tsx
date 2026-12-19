@@ -49,7 +49,7 @@ import type { ProjectOptionLike } from '@/lib/projects-presentation';
 import {
    buildIssueDisplayGroups,
    filterIssuesForDisplay,
-   issueInsightsValue,
+   matchesIssueInsightsFocus,
    sortIssuesByConfiguredPriority,
    type IssueInsightsFocus,
    type IssueDisplayConfig,
@@ -438,9 +438,7 @@ function IssuesWorkspaceContent({
       ? storeFilteredIssues.filter((issue) => issue.project?.id === projectFilterId)
       : storeFilteredIssues;
    const filteredIssues = insightsFocus
-      ? insightsIssues.filter(
-           (issue) => issueInsightsValue[insightsFocus.dimension](issue) === insightsFocus.value
-        )
+      ? insightsIssues.filter((issue) => matchesIssueInsightsFocus(issue, insightsFocus))
       : insightsIssues;
    const displayIssues = useMemo(
       () => filterIssuesForDisplay(filteredIssues, activeDisplay),

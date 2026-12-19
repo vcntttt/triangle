@@ -186,20 +186,32 @@ export function filterIssuesForDisplay(
    );
 }
 
-export type IssueInsightsDimension = 'status' | 'priority' | 'project' | 'area';
+export type IssueInsightsDimension = 'status' | 'priority' | 'project' | 'area' | 'label';
 
-// Temporary narrowing picked from the Insights panel; a null value means "no project/area".
+// Temporary narrowing picked from the Insights panel; a null value means "no project/area/label".
 export interface IssueInsightsFocus {
    dimension: IssueInsightsDimension;
    value: string | null;
 }
 
-export const issueInsightsValue: Record<IssueInsightsDimension, (issue: Issue) => string | null> = {
+export const issueInsightsValue: Record<
+   Exclude<IssueInsightsDimension, 'label'>,
+   (issue: Issue) => string | null
+> = {
    status: (issue) => issue.status.id,
    priority: (issue) => issue.priority.id,
    project: (issue) => issue.project?.id ?? null,
    area: (issue) => issue.area?.id ?? null,
 };
+
+export function matchesIssueInsightsFocus(issue: Issue, focus: IssueInsightsFocus): boolean {
+   if (focus.dimension === 'label') {
+      if (focus.value === null) return issue.labels.length === 0;
+      return issue.labels.some((label) => label.id === focus.value);
+   }
+
+   return issueInsightsValue[focus.dimension](issue) === focus.value;
+}
 
 export function buildIssueDisplayGroups(
    issues: Issue[],

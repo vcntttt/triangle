@@ -68,6 +68,7 @@ export function IssueInsightsPanel({
       .filter((priority) => priority.count > 0);
    const projectCounts = countBy(issues, 'project', (issue) => issue.project?.name ?? 'No project');
    const areaCounts = countBy(issues, 'area', (issue) => issue.area?.name ?? 'No area');
+   const labelCounts = countByLabels(issues);
    const toggleFocus = (dimension: IssueInsightsDimension, value: string | null) =>
       onFocusChange(
          focus?.dimension === dimension && focus.value === value ? null : { dimension, value }
@@ -88,7 +89,22 @@ export function IssueInsightsPanel({
                <p className="text-sm font-medium">Insights</p>
                <p className="text-[11px] text-muted-foreground">Current issue scope</p>
             </div>
-            <span className="text-xs text-muted-foreground">{issues.length} total</span>
+            <div className="flex items-center gap-2">
+               {focus ? (
+                  <Button
+                     type="button"
+                     variant="ghost"
+                     size="xs"
+                     className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                     onClick={() => onFocusChange(null)}
+                  >
+                     Reset
+                  </Button>
+               ) : null}
+               <span className="text-xs tabular-nums text-muted-foreground">
+                  {issues.length} total
+               </span>
+            </div>
          </div>
 
          <div className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -100,7 +116,7 @@ export function IssueInsightsPanel({
             <section className="mt-6" aria-labelledby="issue-insights-status-heading">
                <SectionHeading id="issue-insights-status-heading">Status</SectionHeading>
                <div
-                  className="mt-3 flex h-28 items-end gap-1 border-b border-border/70 px-1"
+                  className="mt-3 flex h-28 items-end gap-1 px-1"
                   aria-label="Issue count by status"
                >
                   {statusCounts.map((status) => (
@@ -144,6 +160,11 @@ export function IssueInsightsPanel({
                rowProps={(value) => rowProps('priority', value)}
             />
             <BreakdownSection
+               title="Labels"
+               items={labelCounts}
+               rowProps={(value) => rowProps('label', value)}
+            />
+            <BreakdownSection
                title="Project"
                items={projectCounts}
                rowProps={(value) => rowProps('project', value)}
@@ -160,7 +181,7 @@ export function IssueInsightsPanel({
 
 function countBy(
    issues: Issue[],
-   dimension: IssueInsightsDimension,
+   dimension: Exclude<IssueInsightsDimension, 'label'>,
    getLabel: (issue: Issue) => string
 ): BreakdownItem[] {
    const counts = new Map<string | null, BreakdownItem>();
@@ -172,7 +193,32 @@ function countBy(
 
    return Array.from(counts.values())
       .sort((left, right) => right.count - left.count || left.label.localeCompare(right.label))
-      .slice(0, 5);
+      .slice(0, 6);
+}
+
+function countByLabels(issues: Issue[]): BreakdownItem[] {
+   const counts = new Map<string | null, BreakdownItem>();
+   for (const issue of issues) {
+      if (issue.labels.length === 0) {
+         const item = counts.get(null) ?? { value: null, label: 'No label', count: 0 };
+         counts.set(null, { ...item, count: item.count + 1 });
+         continue;
+      }
+
+      for (const label of issue.labels) {
+         const item = counts.get(label.id) ?? {
+            value: label.id,
+            label: label.name,
+            color: label.color,
+            count: 0,
+         };
+         counts.set(label.id, { ...item, count: item.count + 1 });
+      }
+   }
+
+   return Array.from(counts.values())
+      .sort((left, right) => right.count - left.count || left.label.localeCompare(right.label))
+      .slice(0, 6);
 }
 
 function MetricCard({ label, value }: { label: string; value: number }) {
