@@ -47,7 +47,7 @@ export function PrioritySelector({ priority, issueId, display = 'icon' }: Priori
    const SelectedIcon = selectedItem?.icon;
 
    return (
-      <div className="*:not-first:mt-2">
+      <div className="inline-flex items-center">
          <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
                <Button

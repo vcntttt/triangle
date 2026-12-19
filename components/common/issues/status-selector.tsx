@@ -47,7 +47,7 @@ export function StatusSelector({ status, issueId, display = 'icon' }: StatusSele
    const SelectedIcon = selectedItem.icon;
 
    return (
-      <div className="*:not-first:mt-2">
+      <div className="inline-flex items-center">
          <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
                <Button

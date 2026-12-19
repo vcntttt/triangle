@@ -112,10 +112,10 @@ export function GroupIssues({
                      )}
                   </Button>
                   <status.icon />
-                  <span className="text-[13px] font-medium text-card-foreground">
+                  <span className="text-[13px] font-medium leading-none text-card-foreground">
                      {status.name}
                   </span>
-                  <span className="text-[13px] font-[450] leading-none tabular-nums text-muted-foreground/75">
+                  <span className="text-[13px] font-normal leading-none tabular-nums text-muted-foreground/75">
                      {count}
                   </span>
                </div>

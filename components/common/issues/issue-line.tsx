@@ -87,7 +87,7 @@ export const IssueLine = memo(function IssueLine({
                   aria-pressed={isBulkSelected}
                   tabIndex={0}
                   className={cn(
-                     'group relative mx-2 flex min-h-11 w-[calc(100%-1rem)] cursor-pointer items-center justify-start rounded-lg px-4 py-1.5 transition-colors duration-150 hover:bg-popover',
+                     'group relative mx-2 flex h-10 w-[calc(100%-1rem)] cursor-pointer items-center justify-start rounded-lg px-4 transition-colors duration-150 hover:bg-popover',
                      isBulkSelected && 'bg-ring/12 ring-1 ring-inset ring-ring/40 hover:bg-ring/18',
                      isActive && 'bg-accent/80 hover:bg-accent/80',
                      isActive &&
@@ -148,11 +148,11 @@ export const IssueLine = memo(function IssueLine({
                      <div className="min-w-0 w-full">
                         <div className="flex items-center gap-2 min-w-0">
                            {visibleProperties.identifier && (
-                              <span className="shrink-0 font-mono text-xs font-[450] leading-5 text-muted-foreground">
+                              <span className="shrink-0 text-xs font-normal leading-none tabular-nums text-muted-foreground">
                                  {issue.identifier}
                               </span>
                            )}
-                           <span className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">
+                           <span className="min-w-0 truncate text-sm font-medium leading-none text-foreground">
                               {issue.title}
                            </span>
                            {issue.environment === 'production' && <ProductionEnvironmentBadge />}
