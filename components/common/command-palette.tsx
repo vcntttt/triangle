@@ -5,11 +5,13 @@ import { useNavigate, useRouterState } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
+   Activity,
    ArrowLeft,
    Check,
    Clipboard,
    FolderKanban,
    FolderOpen,
+   Home,
    ListTodo,
    Plus,
    Settings,
@@ -41,24 +43,14 @@ import {
    isEditableTarget,
 } from '@/components/common/shortcuts/keyboard-utils';
 
+import {
+   buildIssueBranchName,
+   buildIssueMarkdown,
+   buildIssueUrl,
+   copyIssueText,
+} from '@/lib/issue-clipboard';
+
 type ContextAction = 'status' | 'priority' | 'labels' | 'project';
-
-function slugify(value: string) {
-   return value
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
-}
-
-async function copyText(value: string, label: string) {
-   try {
-      await navigator.clipboard.writeText(value);
-      toast.success(`${label} copied`);
-   } catch {
-      toast.error(`Could not copy ${label.toLowerCase()}`);
-   }
-}
 
 export function CommandPalette() {
    const navigate = useNavigate();
@@ -120,7 +112,9 @@ export function CommandPalette() {
    }, [open]);
 
    const close = () => setOpen(false);
-   const navigateTo = (to: '/issues' | '/my-work' | '/projects' | '/settings') => {
+   const navigateTo = (
+      to: '/home' | '/issues' | '/my-work' | '/projects' | '/pulse' | '/settings'
+   ) => {
       close();
       void navigate({ to });
    };
@@ -266,6 +260,10 @@ export function CommandPalette() {
                   {!query.trim() && (
                      <>
                         <CommandGroup heading="Navigate">
+                           <CommandItem onSelect={() => navigateTo('/home')}>
+                              <Home className="size-4" />
+                              Home
+                           </CommandItem>
                            <CommandItem onSelect={() => navigateTo('/issues')}>
                               <ListTodo className="size-4" />
                               Issues
@@ -277,6 +275,10 @@ export function CommandPalette() {
                            <CommandItem onSelect={() => navigateTo('/projects')}>
                               <FolderKanban className="size-4" />
                               Projects
+                           </CommandItem>
+                           <CommandItem onSelect={() => navigateTo('/pulse')}>
+                              <Activity className="size-4" />
+                              Pulse
                            </CommandItem>
                            <CommandItem onSelect={() => navigateTo('/settings')}>
                               <Settings className="size-4" />
@@ -317,14 +319,16 @@ export function CommandPalette() {
                               Change project
                            </CommandItem>
                            <CommandItem
-                              onSelect={() => void copyText(currentIssue.identifier, 'Issue ID')}
+                              onSelect={() =>
+                                 void copyIssueText(currentIssue.identifier, 'Issue ID')
+                              }
                            >
                               <Clipboard className="size-4" /> Copy ID
                            </CommandItem>
                            <CommandItem
                               onSelect={() =>
-                                 void copyText(
-                                    `${window.location.origin}/issues/${currentIssue.identifier}`,
+                                 void copyIssueText(
+                                    buildIssueUrl(currentIssue.identifier),
                                     'Issue URL'
                                  )
                               }
@@ -333,8 +337,8 @@ export function CommandPalette() {
                            </CommandItem>
                            <CommandItem
                               onSelect={() =>
-                                 void copyText(
-                                    `- [ ] ${currentIssue.identifier}: ${currentIssue.title}`,
+                                 void copyIssueText(
+                                    buildIssueMarkdown(currentIssue.identifier, currentIssue.title),
                                     'Issue Markdown'
                                  )
                               }
@@ -343,8 +347,11 @@ export function CommandPalette() {
                            </CommandItem>
                            <CommandItem
                               onSelect={() =>
-                                 void copyText(
-                                    `${currentIssue.identifier.toLowerCase()}-${slugify(currentIssue.title)}`,
+                                 void copyIssueText(
+                                    buildIssueBranchName(
+                                       currentIssue.identifier,
+                                       currentIssue.title
+                                    ),
                                     'Branch name'
                                  )
                               }

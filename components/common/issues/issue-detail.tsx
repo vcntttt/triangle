@@ -9,9 +9,14 @@ import {
    ArrowLeft,
    Activity,
    ChevronDown,
+   Copy,
+   GitBranch,
+   Link2,
    Maximize2,
    MessageSquare,
    Minimize2,
+   MoreHorizontal,
+   Paperclip,
    Plus,
    ArrowUp,
    Trash2,
@@ -19,6 +24,13 @@ import {
 } from 'lucide-react';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Button } from '@/components/ui/button';
+import {
+   DropdownMenu,
+   DropdownMenuContent,
+   DropdownMenuItem,
+   DropdownMenuSeparator,
+   DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -27,9 +39,17 @@ import { LabelBadge } from './label-badge';
 import { PrioritySelector } from './priority-selector';
 import { StatusSelector } from './status-selector';
 import { AssigneeUser } from './assignee-user';
+import { IssueAttachments } from './issue-attachments';
+import { IssueDueDatePicker } from './issue-due-date';
 import { useIssuesData } from '@/components/common/issues/issues-data-context';
 import { toast } from 'sonner';
 import type { Issue, User } from '@/lib/models';
+import {
+   buildIssueBranchName,
+   buildIssueMarkdown,
+   buildIssueUrl,
+   copyIssueText,
+} from '@/lib/issue-clipboard';
 import { ProjectSelector } from '@/components/layout/sidebar/create-new-issue/project-selector';
 import { AreaSelector } from '@/components/layout/sidebar/create-new-issue/area-selector';
 import { ParentIssueSelector } from './parent-issue-selector';
@@ -70,6 +90,8 @@ const activityCopy: Record<string, string> = {
    label_added: 'added a label',
    label_removed: 'removed a label',
    artifact_added: 'added an artifact',
+   attachment_added: 'attached a file',
+   attachment_removed: 'removed an attachment',
    blocker_added: 'added a blocker',
    blocker_removed: 'removed a blocker',
 };
@@ -134,8 +156,13 @@ function IssueDetailProperties({
    canBecomeSubissue: boolean;
    condensed?: boolean;
 }) {
-   const { updateIssueProject, updateIssueArea, updateIssueParent, updateIssueEnvironment } =
-      useIssuesData();
+   const {
+      updateIssueProject,
+      updateIssueArea,
+      updateIssueParent,
+      updateIssueEnvironment,
+      updateIssueDueDate,
+   } = useIssuesData();
 
    const handleProjectChange = (project: Issue['project']) => {
       updateIssueProject(issue.id, project);
@@ -198,13 +225,13 @@ function IssueDetailProperties({
                <PropertyRow label="Labels">
                   <LabelSelector issueId={issue.id} />
                </PropertyRow>
-               {issue.dueDate ? (
-                  <PropertyRow label="Due date">
-                     <span className="px-1.5" suppressHydrationWarning>
-                        {format(new Date(issue.dueDate), 'MMM dd')}
-                     </span>
-                  </PropertyRow>
-               ) : null}
+               <PropertyRow label="Due date">
+                  <IssueDueDatePicker
+                     dueDate={issue.dueDate}
+                     statusId={issue.status.id}
+                     onChange={(dueDate) => updateIssueDueDate(issue.id, dueDate)}
+                  />
+               </PropertyRow>
                {!issue.parent ? (
                   <PropertyRow label="Parent">
                      <ParentIssueSelector
@@ -253,7 +280,15 @@ export function IssueDetail({
       updateIssueProject,
       addIssueLabel,
    } = useIssuesData();
-   const { createIssue, addIssueBlocker, removeIssueBlocker, addIssueComment } = useIssueCommands();
+   const {
+      createIssue,
+      addIssueBlocker,
+      removeIssueBlocker,
+      addIssueComment,
+      generateAttachmentUploadUrl,
+      addIssueAttachment,
+      deleteIssueAttachment,
+   } = useIssueCommands();
    const projectOptions = useProjectOptions();
    const labelOptions = useLabelOptions();
    const currentUser = useViewerUser();
@@ -279,6 +314,9 @@ export function IssueDetail({
    const newSubissueTitleRef = useRef<HTMLInputElement | null>(null);
    const [commentBody, setCommentBody] = useState('');
    const [submittingComment, runCommentSubmit] = usePendingAction();
+   const [uploadingAttachment, runAttachmentUpload] = usePendingAction();
+   const [draggingFiles, setDraggingFiles] = useState(false);
+   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
 
    const issueDetailIdentifier = presentationIssue?.identifier ?? '';
    const { data: issueDetail } = useQuery({
@@ -287,6 +325,7 @@ export function IssueDetail({
    });
    const comments = issueDetail?.comments ?? [];
    const activity = issueDetail?.activity ?? [];
+   const attachments = issueDetail?.attachments ?? [];
 
    const applyInlineTokenMetadata = useCallback(
       (rawTitle: string) => {
@@ -464,6 +503,66 @@ export function IssueDetail({
          }
       });
 
+   const handleUploadAttachments = (files: FileList | File[]) =>
+      runAttachmentUpload(async () => {
+         if (!presentationIssue) return;
+         const list = Array.from(files);
+         if (list.length === 0) return;
+
+         const results = await Promise.all(
+            list.map(async (file) => {
+               try {
+                  const uploadUrl = await generateAttachmentUploadUrl({});
+                  const response = await fetch(uploadUrl, {
+                     method: 'POST',
+                     headers: { 'Content-Type': file.type || 'application/octet-stream' },
+                     body: file,
+                  });
+                  if (!response.ok) {
+                     throw new Error(`Upload failed (${response.status})`);
+                  }
+                  const { storageId } = (await response.json()) as { storageId: string };
+                  await addIssueAttachment({
+                     issueId: presentationIssue.id,
+                     storageId: storageId as Parameters<typeof addIssueAttachment>[0]['storageId'],
+                     fileName: file.name || 'attachment',
+                     contentType: file.type || 'application/octet-stream',
+                     size: file.size,
+                  });
+                  return true;
+               } catch (error) {
+                  console.error('Failed to upload attachment.', error);
+                  toast.error(`Could not upload ${file.name}`);
+                  return false;
+               }
+            })
+         );
+         const uploadedCount = results.filter(Boolean).length;
+
+         if (uploadedCount > 0) {
+            toast.success(
+               uploadedCount === 1 ? 'Attachment uploaded' : `${uploadedCount} attachments uploaded`
+            );
+         }
+      });
+
+   const handleDeleteAttachment = async (attachmentId: string) => {
+      try {
+         await deleteIssueAttachment({ attachmentId });
+         toast.success('Attachment removed');
+      } catch (error) {
+         console.error('Failed to delete attachment.', error);
+         toast.error('Attachment could not be removed');
+      }
+   };
+
+   const handleDescriptionPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const files = Array.from(event.clipboardData.files);
+      if (files.length === 0) return;
+      event.preventDefault();
+      void handleUploadAttachments(files);
+   };
+
    const handleAddBlocker = async () => {
       const identifier = window.prompt('Identificador de la tarea que bloquea esta issue');
       if (!identifier) return;
@@ -525,13 +624,135 @@ export function IssueDetail({
                </span>
             </div>
 
-            <div className="flex items-center gap-2">
-               <Button variant="ghost" size="icon" className="size-7" onClick={handleArchive}>
-                  <Archive className="size-4 text-muted-foreground" />
+            <div className="flex items-center gap-1">
+               <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  onClick={() =>
+                     void copyIssueText(buildIssueUrl(presentationIssue.identifier), 'Issue URL')
+                  }
+                  aria-label="Copy issue URL"
+                  title="Copy issue URL"
+               >
+                  <Link2 className="size-3.5 text-muted-foreground" />
                </Button>
-               <Button variant="ghost" size="icon" className="size-7" onClick={handleDelete}>
-                  <Trash2 className="size-4 text-muted-foreground" />
+               <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  onClick={() => void copyIssueText(presentationIssue.identifier, 'Issue ID')}
+                  aria-label="Copy issue ID"
+                  title={`Copy ${presentationIssue.identifier}`}
+               >
+                  <Copy className="size-3.5 text-muted-foreground" />
                </Button>
+               <Button
+                  variant="ghost"
+                  size="icon"
+                  className="hidden size-7 sm:inline-flex"
+                  onClick={() =>
+                     void copyIssueText(
+                        buildIssueBranchName(presentationIssue.identifier, presentationIssue.title),
+                        'Branch name'
+                     )
+                  }
+                  aria-label="Copy git branch name"
+                  title="Copy git branch name"
+               >
+                  <GitBranch className="size-3.5 text-muted-foreground" />
+               </Button>
+               <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-7"
+                  disabled={uploadingAttachment}
+                  onClick={() => attachmentInputRef.current?.click()}
+                  aria-label="Attach file"
+                  title="Attach file or image"
+               >
+                  <Paperclip className="size-3.5 text-muted-foreground" />
+               </Button>
+               <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                     <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-7"
+                        aria-label="Issue actions"
+                        title="More actions"
+                     >
+                        <MoreHorizontal className="size-4 text-muted-foreground" />
+                     </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-52">
+                     <DropdownMenuItem onSelect={() => attachmentInputRef.current?.click()}>
+                        <Paperclip className="size-4" />
+                        Attach file or image
+                     </DropdownMenuItem>
+                     <DropdownMenuItem onSelect={() => void handleAddBlocker()}>
+                        <Plus className="size-4" />
+                        Add blocker
+                     </DropdownMenuItem>
+                     <DropdownMenuSeparator />
+                     <DropdownMenuItem
+                        onSelect={() =>
+                           void copyIssueText(
+                              buildIssueUrl(presentationIssue.identifier),
+                              'Issue URL'
+                           )
+                        }
+                     >
+                        <Link2 className="size-4" />
+                        Copy issue URL
+                     </DropdownMenuItem>
+                     <DropdownMenuItem
+                        onSelect={() =>
+                           void copyIssueText(presentationIssue.identifier, 'Issue ID')
+                        }
+                     >
+                        <Copy className="size-4" />
+                        Copy issue ID
+                     </DropdownMenuItem>
+                     <DropdownMenuItem
+                        onSelect={() =>
+                           void copyIssueText(
+                              buildIssueBranchName(
+                                 presentationIssue.identifier,
+                                 presentationIssue.title
+                              ),
+                              'Branch name'
+                           )
+                        }
+                     >
+                        <GitBranch className="size-4" />
+                        Copy git branch
+                     </DropdownMenuItem>
+                     <DropdownMenuItem
+                        onSelect={() =>
+                           void copyIssueText(
+                              buildIssueMarkdown(
+                                 presentationIssue.identifier,
+                                 presentationIssue.title
+                              ),
+                              'Markdown title'
+                           )
+                        }
+                     >
+                        <Copy className="size-4" />
+                        Copy as Markdown
+                     </DropdownMenuItem>
+                     <DropdownMenuSeparator />
+                     <DropdownMenuItem onSelect={handleArchive}>
+                        <Archive className="size-4" />
+                        Archive issue
+                     </DropdownMenuItem>
+                     <DropdownMenuItem onSelect={handleDelete} variant="destructive">
+                        <Trash2 className="size-4" />
+                        Delete issue
+                     </DropdownMenuItem>
+                  </DropdownMenuContent>
+               </DropdownMenu>
                {onExpandedChange ? (
                   <Button
                      variant="ghost"
@@ -572,7 +793,27 @@ export function IssueDetail({
                      : 'max-w-4xl'
                )}
             >
-               <main className="min-w-0 space-y-6">
+               <main
+                  className={cn(
+                     'min-w-0 space-y-6 rounded-lg transition-colors',
+                     draggingFiles && 'bg-accent/30 ring-1 ring-ring'
+                  )}
+                  onDragOver={(event) => {
+                     if (!event.dataTransfer.types.includes('Files')) return;
+                     event.preventDefault();
+                     setDraggingFiles(true);
+                  }}
+                  onDragLeave={(event) => {
+                     if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                     setDraggingFiles(false);
+                  }}
+                  onDrop={(event) => {
+                     if (event.dataTransfer.files.length === 0) return;
+                     event.preventDefault();
+                     setDraggingFiles(false);
+                     void handleUploadAttachments(event.dataTransfer.files);
+                  }}
+               >
                   <div className="space-y-3">
                      <div className="text-xs font-semibold uppercase tracking-normal text-muted-foreground">
                         {presentationIssue.identifier}
@@ -639,6 +880,7 @@ export function IssueDetail({
                            autoFocus
                            value={description}
                            onChange={(event) => setDescription(event.target.value)}
+                           onPaste={handleDescriptionPaste}
                            onBlur={() => {
                               persistDescription();
                               setEditingDescription(false);
@@ -678,9 +920,17 @@ export function IssueDetail({
                      )}
                   </div>
 
+                  <IssueAttachments
+                     attachments={attachments}
+                     uploading={uploadingAttachment}
+                     fileInputRef={attachmentInputRef}
+                     onFilesSelected={(files) => void handleUploadAttachments(files)}
+                     onDelete={(attachmentId) => void handleDeleteAttachment(attachmentId)}
+                  />
+
                   {!expanded ? dependencyFlow : null}
 
-                  <section className="space-y-3 border-t border-border/60 pt-5">
+                  <section className="space-y-3 pt-4">
                      <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-muted-foreground">
                            <MessageSquare className="-mt-0.5 inline-block size-3.5" /> Comments{' '}
@@ -759,7 +1009,7 @@ export function IssueDetail({
                      )}
                   </section>
 
-                  <section className="border-t border-border/60 pt-5">
+                  <section className="pt-4">
                      <details className="group" open>
                         <summary className="flex cursor-pointer list-none items-center justify-between rounded-md text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                            <span>
@@ -820,7 +1070,7 @@ export function IssueDetail({
                      </details>
                   </section>
 
-                  <section className="space-y-3 border-t border-border/60 pt-5">
+                  <section className="space-y-3 pt-4">
                      <div className="text-xs font-medium text-muted-foreground">
                         Sub-issues
                         {presentationIssue.subissues.length > 0 && (
