@@ -907,7 +907,7 @@ export function IssueDetail({
                                  setEditingDescription(true);
                               }
                            }}
-                           className="block min-h-[156px] w-full rounded-md border border-transparent p-0 text-left text-[15px] leading-7 text-foreground transition-colors hover:border-primary/30"
+                           className="-mx-3 block min-h-[156px] w-[calc(100%+1.5rem)] rounded-lg border border-transparent px-3 py-2.5 text-left text-[15px] leading-7 text-foreground transition-colors hover:border-border hover:bg-card/50"
                         >
                            {description.trim() ? (
                               <MarkdownContent content={description} />
@@ -957,7 +957,7 @@ export function IssueDetail({
                               }}
                               placeholder="Write a comment..."
                               rows={3}
-                              className="min-h-[80px] resize-none rounded-lg border bg-card p-3 text-sm leading-relaxed"
+                              className="min-h-[84px] resize-none rounded-lg border bg-card px-3.5 py-3 text-sm leading-relaxed"
                            />
                            <div className="flex items-center justify-end">
                               <Button
