@@ -37,6 +37,9 @@ export function useIssueCommands() {
    const addIssueBlocker = useMutation(api.issues.addBlocker);
    const removeIssueBlocker = useMutation(api.issues.removeBlocker);
    const addIssueComment = useMutation(api.issues.addComment);
+   const generateAttachmentUploadUrl = useMutation(api.issues.generateAttachmentUploadUrl);
+   const addIssueAttachment = useMutation(api.issues.addAttachment);
+   const deleteIssueAttachment = useMutation(api.issues.deleteAttachment);
 
    return {
       createIssue,
@@ -49,5 +52,8 @@ export function useIssueCommands() {
       addIssueBlocker,
       removeIssueBlocker,
       addIssueComment,
+      generateAttachmentUploadUrl,
+      addIssueAttachment,
+      deleteIssueAttachment,
    };
 }

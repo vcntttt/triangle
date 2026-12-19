@@ -444,7 +444,7 @@ export const detail = query({
       const issue = issues.find((item) => item.identifier === issueIdentifier) ?? null;
       if (!issue) return null;
       const issueId = issue.id as Id<'issues'>;
-      const [comments, activity, artifacts] = await Promise.all([
+      const [comments, activity, artifacts, attachments] = await Promise.all([
          ctx.db
             .query('issueComments')
             .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
@@ -457,7 +457,14 @@ export const detail = query({
             .query('issueArtifacts')
             .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
             .collect(),
+         ctx.db
+            .query('issueAttachments')
+            .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
+            .collect(),
       ]);
+      const attachmentUrls = await Promise.all(
+         attachments.map((attachment) => ctx.storage.getUrl(attachment.storageId))
+      );
       const serializedActivity: Array<{
          id: string;
          actorId: string;
@@ -507,6 +514,14 @@ export const detail = query({
             description: toNullable(artifact.description),
             createdAt: nowIso(artifact.createdAt),
             updatedAt: nowIso(artifact.updatedAt),
+         })),
+         attachments: attachments.map((attachment, index) => ({
+            id: attachment._id,
+            fileName: attachment.fileName,
+            contentType: attachment.contentType,
+            size: attachment.size,
+            url: attachmentUrls[index] ?? null,
+            createdAt: nowIso(attachment.createdAt),
          })),
       };
    },
@@ -677,7 +692,7 @@ export async function removeIssueCompletely(ctx: MutationCtx, issueId: Id<'issue
    await Promise.all(
       [...outgoingRelations, ...incomingRelations].map((relation) => ctx.db.delete(relation._id))
    );
-   const [comments, activity, artifacts] = await Promise.all([
+   const [comments, activity, artifacts, attachments] = await Promise.all([
       ctx.db
          .query('issueComments')
          .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
@@ -690,11 +705,19 @@ export async function removeIssueCompletely(ctx: MutationCtx, issueId: Id<'issue
          .query('issueArtifacts')
          .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
          .collect(),
+      ctx.db
+         .query('issueAttachments')
+         .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
+         .collect(),
    ]);
    await Promise.all([
       ...comments.map((comment) => ctx.db.delete(comment._id)),
       ...activity.map((event) => ctx.db.delete(event._id)),
       ...artifacts.map((artifact) => ctx.db.delete(artifact._id)),
+      ...attachments.map(async (attachment) => {
+         await ctx.storage.delete(attachment.storageId);
+         await ctx.db.delete(attachment._id);
+      }),
    ]);
    await ctx.db.delete(issueId);
 }
@@ -1576,6 +1599,87 @@ export const setParent = mutation({
       }
 
       return (await listIssues(ctx)).find((item) => item.id === id) ?? null;
+   },
+});
+
+export const generateAttachmentUploadUrl = mutation({
+   args: {},
+   handler: async (ctx) => {
+      return await ctx.storage.generateUploadUrl();
+   },
+});
+
+export const addAttachment = mutation({
+   args: {
+      issueId: v.string(),
+      storageId: v.id('_storage'),
+      fileName: v.string(),
+      contentType: v.string(),
+      size: v.number(),
+   },
+   handler: async (ctx, args) => {
+      const issueId = args.issueId as Id<'issues'>;
+      const issue = await ctx.db.get(issueId);
+      if (!issue) {
+         await ctx.storage.delete(args.storageId);
+         throw new Error('Issue not found');
+      }
+
+      const fileName = args.fileName.trim() || 'attachment';
+      const contentType = args.contentType.trim() || 'application/octet-stream';
+      const size = Math.max(0, Math.round(args.size));
+      const now = Date.now();
+      const attachmentId = await ctx.db.insert('issueAttachments', {
+         issueId,
+         storageId: args.storageId,
+         fileName,
+         contentType,
+         size,
+         createdAt: now,
+      });
+      await ctx.db.patch(issueId, { updatedAt: now });
+      await recordIssueActivity(ctx, {
+         issueId,
+         type: 'attachment_added',
+         message: 'attached a file',
+         toValue: fileName,
+         createdAt: now,
+      });
+
+      return {
+         id: attachmentId,
+         fileName,
+         contentType,
+         size,
+         url: await ctx.storage.getUrl(args.storageId),
+         createdAt: nowIso(now),
+      };
+   },
+});
+
+export const deleteAttachment = mutation({
+   args: { attachmentId: v.string() },
+   handler: async (ctx, { attachmentId }) => {
+      const id = attachmentId as Id<'issueAttachments'>;
+      const attachment = await ctx.db.get(id);
+      if (!attachment) return false;
+
+      const now = Date.now();
+      await ctx.storage.delete(attachment.storageId);
+      await ctx.db.delete(id);
+      const issue = await ctx.db.get(attachment.issueId);
+      if (issue) {
+         await ctx.db.patch(attachment.issueId, { updatedAt: now });
+         await recordIssueActivity(ctx, {
+            issueId: attachment.issueId,
+            type: 'attachment_removed',
+            message: 'removed an attachment',
+            fromValue: attachment.fileName,
+            createdAt: now,
+         });
+      }
+
+      return true;
    },
 });
 

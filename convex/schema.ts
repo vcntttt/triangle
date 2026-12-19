@@ -299,6 +299,14 @@ export default defineSchema({
       createdAt: v.number(),
       updatedAt: v.number(),
    }).index('by_issue_createdAt', ['issueId', 'createdAt']),
+   issueAttachments: defineTable({
+      issueId: v.id('issues'),
+      storageId: v.id('_storage'),
+      fileName: v.string(),
+      contentType: v.string(),
+      size: v.number(),
+      createdAt: v.number(),
+   }).index('by_issue_createdAt', ['issueId', 'createdAt']),
    issueRelations: defineTable({
       blockerIssueId: v.id('issues'),
       blockedIssueId: v.id('issues'),
