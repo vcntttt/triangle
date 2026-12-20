@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, type ComponentType, type SVGProps } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { DndProvider, useDragLayer } from 'react-dnd';
 import { HTML5Backend } from 'react-dnd-html5-backend';
@@ -13,9 +13,8 @@ import type { ProjectDisplayProperty, ProjectBoardGroupBy } from '@/store/projec
 import { useProjectsViewStore } from '@/store/projects-view-store';
 import { ProjectBoardCardPreview, ProjectDragType } from './project-board-card';
 import { ProjectBoardColumn } from './project-board-column';
-import { NoUpdateIcon, projectHealthIconMap } from './project-health-icon';
-import { health as allHealth, priorities, status as allStatuses } from '@/lib/ui-catalog';
-import { CircleDashed } from 'lucide-react';
+import { groupProjects } from './group-projects';
+import { health as allHealth } from '@/lib/ui-catalog';
 import { useProjectCommands } from '@/src/data/projects';
 
 const prioritySortOrder: Record<string, number> = {
@@ -33,17 +32,6 @@ interface ProjectBoardProps {
    attentionOptions: ProjectOptionLike[];
 }
 
-interface ProjectGroup {
-   id: string;
-   name: string;
-   color: string;
-   icon: ComponentType<SVGProps<SVGSVGElement>>;
-}
-
-const statusIconMap = Object.fromEntries(allStatuses.map((item) => [item.id, item.icon]));
-const priorityIconMap = Object.fromEntries(priorities.map((item) => [item.id, item.icon]));
-const healthIconMap = projectHealthIconMap;
-
 export function ProjectBoard({
    projects,
    statusOptions,
@@ -60,42 +48,21 @@ export function ProjectBoard({
    );
 
    const groups = useMemo(() => {
-      const definitions = getGroupDefinitions(
+      // Within a board column, projects read best by priority unless priority is the column.
+      const orderedProjects =
+         groupBy === 'priority'
+            ? boardProjects
+            : boardProjects.toSorted(
+                 (a, b) =>
+                    (prioritySortOrder[a.priority.id] ?? 99) -
+                    (prioritySortOrder[b.priority.id] ?? 99)
+              );
+      return groupProjects(
+         orderedProjects,
          groupBy,
-         statusOptions,
-         priorityOptions,
-         attentionOptions
+         { statusOptions, priorityOptions, attentionOptions },
+         { position: 'boardPosition', showEmptyGroups }
       );
-      const grouped = new Map<string, Project[]>();
-
-      definitions.forEach((group) => grouped.set(group.id, []));
-
-      for (const project of boardProjects) {
-         const targetGroupId = getProjectGroupId(project, groupBy);
-         const currentGroup = grouped.get(targetGroupId);
-
-         if (currentGroup) {
-            currentGroup.push(project);
-            continue;
-         }
-
-         grouped.set(targetGroupId, [project]);
-      }
-
-      if (groupBy !== 'priority') {
-         for (const group of grouped.values()) {
-            group.sort(
-               (a, b) =>
-                  (prioritySortOrder[a.priority.id] ?? 99) -
-                  (prioritySortOrder[b.priority.id] ?? 99)
-            );
-         }
-      }
-
-      return definitions.flatMap((group) => {
-         const projects = grouped.get(group.id) ?? [];
-         return showEmptyGroups || projects.length > 0 ? [{ ...group, projects }] : [];
-      });
    }, [attentionOptions, boardProjects, groupBy, priorityOptions, showEmptyGroups, statusOptions]);
 
    const handleStatusChange = async (projectId: string, statusId: string) => {
@@ -304,67 +271,4 @@ function ProjectBoardDragLayer({
          />
       </m.div>
    );
-}
-
-function getProjectGroupId(project: Project, groupBy: ProjectBoardGroupBy) {
-   if (groupBy === 'status') {
-      return project.status.id;
-   }
-
-   if (groupBy === 'priority') {
-      return project.priority.id;
-   }
-
-   if (groupBy === 'attention') {
-      return project.attention.id;
-   }
-
-   return project.health.id;
-}
-
-function getGroupDefinitions(
-   groupBy: ProjectBoardGroupBy,
-   statusOptions: ProjectOptionLike[],
-   priorityOptions: ProjectOptionLike[],
-   attentionOptions: ProjectOptionLike[]
-): ProjectGroup[] {
-   if (groupBy === 'status') {
-      return statusOptions
-         .toSorted((a, b) => (a.boardPosition ?? 0) - (b.boardPosition ?? 0))
-         .map((option) => ({
-            id: option.id,
-            name: option.name,
-            color: option.color,
-            icon: statusIconMap[option.id] ?? allStatuses[0].icon,
-         }));
-   }
-
-   if (groupBy === 'priority') {
-      return priorityOptions
-         .toSorted((a, b) => (a.boardPosition ?? 0) - (b.boardPosition ?? 0))
-         .map((option) => ({
-            id: option.id,
-            name: option.name,
-            color: option.color,
-            icon: priorityIconMap[option.id] ?? priorities[0].icon,
-         }));
-   }
-
-   if (groupBy === 'attention') {
-      return attentionOptions
-         .toSorted((a, b) => (a.boardPosition ?? 0) - (b.boardPosition ?? 0))
-         .map((option) => ({
-            id: option.id,
-            name: option.name,
-            color: option.color,
-            icon: CircleDashed,
-         }));
-   }
-
-   return allHealth.map((option) => ({
-      id: option.id,
-      name: option.name,
-      color: option.color,
-      icon: healthIconMap[option.id as keyof typeof healthIconMap] ?? NoUpdateIcon,
-   }));
 }

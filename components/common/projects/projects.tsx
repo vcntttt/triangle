@@ -2,6 +2,7 @@
 
 import ProjectLine from '@/components/common/projects/project-line';
 import { ProjectBoard } from '@/components/common/projects/project-board';
+import { groupProjects } from '@/components/common/projects/group-projects';
 import {
    type ProjectLike,
    type ProjectOptionLike,
@@ -27,7 +28,7 @@ export default function Projects({
    attentionOptions,
    databaseError,
 }: ProjectsProps) {
-   const { viewType, visibleProperties } = useProjectsViewStore();
+   const { viewType, visibleProperties, groupBy, showEmptyGroups } = useProjectsViewStore();
    const { filters, sort } = useProjectsFilterStore();
    const viewer = viewerProfileToUser(useViewerProfile());
 
@@ -142,18 +143,34 @@ export default function Projects({
             )}
          </div>
 
-         <div className="w-full">
-            {visibleProjects.map((project) => (
-               <ProjectLine
-                  key={project.id}
-                  project={project}
-                  visibleProperties={visibleProperties}
-                  statusOptions={statusOptions}
-                  priorityOptions={priorityOptions}
-                  attentionOptions={attentionOptions}
-               />
-            ))}
-         </div>
+         {groupProjects(
+            visibleProjects,
+            groupBy,
+            { statusOptions, priorityOptions, attentionOptions },
+            { position: 'listPosition', showEmptyGroups }
+         ).map((group) => (
+            <section key={group.id} aria-label={group.name}>
+               <div className="flex h-9 items-center gap-2 bg-card px-6">
+                  <group.icon className="size-3.5 shrink-0" style={{ color: group.color }} />
+                  <span className="text-[13px] font-medium leading-none text-card-foreground">
+                     {group.name}
+                  </span>
+                  <span className="text-[13px] leading-none tabular-nums text-muted-foreground/75">
+                     {group.projects.length}
+                  </span>
+               </div>
+               {group.projects.map((project) => (
+                  <ProjectLine
+                     key={project.id}
+                     project={project}
+                     visibleProperties={visibleProperties}
+                     statusOptions={statusOptions}
+                     priorityOptions={priorityOptions}
+                     attentionOptions={attentionOptions}
+                  />
+               ))}
+            </section>
+         ))}
       </div>
    );
 }

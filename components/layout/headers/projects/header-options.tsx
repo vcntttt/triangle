@@ -104,7 +104,7 @@ export function DisplayMenu() {
 
             <div className="space-y-1">
                <DropdownMenuLabel className="px-2 text-xs text-muted-foreground">
-                  Board grouping
+                  Grouping
                </DropdownMenuLabel>
                {(Object.keys(boardGroupLabels) as ProjectBoardGroupBy[]).map((property) => {
                   const Icon = boardGroupIcons[property];
@@ -136,7 +136,7 @@ export function DisplayMenu() {
                checked={showEmptyGroups}
                onCheckedChange={(checked) => setShowEmptyGroups(Boolean(checked))}
             >
-               Show empty board columns
+               Show empty groups
             </DropdownMenuCheckboxItem>
 
             <DropdownMenuSeparator />
