@@ -2,9 +2,10 @@
 
 import { useMemo } from 'react';
 import { Link } from '@tanstack/react-router';
-import { Activity, AlertCircle, CheckCircle2, CircleAlert, CircleHelp, Plus } from 'lucide-react';
+import { Activity, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { SidebarTrigger } from '@/components/ui/sidebar';
+import { ProjectHealthIcon } from '@/components/common/projects/project-health-icon';
 import { ProjectIconGlyph } from '@/components/common/projects/project-icon';
 import { ProjectUpdateMentionText } from '@/components/common/projects/project-update-mention-text';
 import type { IssueListItem } from '@/lib/db/issues';
@@ -56,17 +57,9 @@ function formatShortDate(iso: string): string {
 }
 
 function HealthBadge({ health }: { health: Health['id'] }) {
-   const Icon =
-      {
-         'no-update': CircleHelp,
-         'off-track': CircleAlert,
-         'on-track': CheckCircle2,
-         'at-risk': AlertCircle,
-      }[health] ?? CircleHelp;
-
    return (
-      <span className={cn('inline-flex items-center gap-1 text-xs', healthColor[health])}>
-         <Icon className="size-3.5 shrink-0" />
+      <span className={cn('inline-flex items-center gap-1.5 text-xs', healthColor[health])}>
+         <ProjectHealthIcon health={health} />
          <span>{healthLabel[health]}</span>
       </span>
    );

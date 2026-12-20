@@ -11,13 +11,14 @@ import {
    SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import { CircleCheck, CircleX, AlertCircle, HelpCircle, Bell, Send } from 'lucide-react';
+import { Bell, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Project } from '@/lib/models';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { cn } from '@/lib/utils';
 import { health as healthOptions } from '@/lib/ui-catalog';
+import { ProjectHealthIcon } from './project-health-icon';
 import { ProjectIconGlyph } from './project-icon';
 import { projectAttentionListQuery, useProjectCommands } from '@/src/data/projects';
 import { useQuery } from '@tanstack/react-query';
@@ -27,17 +28,7 @@ const updateDateFormatter = new Intl.DateTimeFormat('en-US', {
 });
 
 function getHealthIcon(healthId: string) {
-   switch (healthId) {
-      case 'on-track':
-         return <CircleCheck className="size-4 text-green-500" />;
-      case 'off-track':
-         return <CircleX className="size-4 text-red-500" />;
-      case 'at-risk':
-         return <AlertCircle className="size-4 text-amber-500" />;
-      case 'no-update':
-      default:
-         return <HelpCircle className="size-4 text-muted-foreground" />;
-   }
+   return <ProjectHealthIcon health={healthId} className="size-4" />;
 }
 
 interface HealthPopoverProps {

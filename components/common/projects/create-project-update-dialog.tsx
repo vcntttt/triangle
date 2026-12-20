@@ -4,7 +4,8 @@ import { useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
-import { Activity, CheckIcon, CircleAlert, CircleHelp, Plus, Send } from 'lucide-react';
+import { Activity, CheckIcon, Plus, Send } from 'lucide-react';
+import { ProjectHealthIcon } from './project-health-icon';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
@@ -483,25 +484,7 @@ export function CreateProjectUpdateDialog({
 }
 
 function HealthDot({ health }: { health: Health['id'] }) {
-   return (
-      <span
-         className={cn(
-            'inline-flex size-4 items-center justify-center rounded-full',
-            health === 'on-track' && 'bg-green-500/15 text-green-500',
-            health === 'at-risk' && 'bg-amber-500/15 text-amber-500',
-            health === 'off-track' && 'bg-red-500/15 text-red-500',
-            health === 'no-update' && 'bg-muted text-muted-foreground'
-         )}
-      >
-         {health === 'off-track' ? (
-            <CircleAlert className="size-3" />
-         ) : health === 'no-update' ? (
-            <CircleHelp className="size-3" />
-         ) : (
-            <Activity className="size-3" />
-         )}
-      </span>
-   );
+   return <ProjectHealthIcon health={health} className="size-4" />;
 }
 
 export function CreateProjectUpdateButton({ disabled = false }: { disabled?: boolean }) {

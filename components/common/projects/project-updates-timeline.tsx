@@ -2,16 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import {
-   Activity,
-   AlertCircle,
-   CheckCircle2,
-   CircleAlert,
-   CircleHelp,
-   MoreHorizontal,
-   Pencil,
-   Layers2,
-} from 'lucide-react';
+import { Activity, MoreHorizontal, Pencil, Layers2 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { SidebarTrigger } from '@/components/ui/sidebar';
@@ -21,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { useViewerProfile } from '@/src/data/viewer';
 import { useProjectOptions } from '@/hooks/use-project-options';
 import { CreateProjectUpdateButton } from './create-project-update-dialog';
+import { ProjectHealthIcon } from './project-health-icon';
 import { ProjectUpdateMentionText } from './project-update-mention-text';
 import {
    DropdownMenu,
@@ -61,15 +53,7 @@ const healthClassName: Record<Health['id'], string> = {
 };
 
 function HealthIcon({ health }: { health: Health['id'] }) {
-   const Icon =
-      {
-         'no-update': CircleHelp,
-         'off-track': CircleAlert,
-         'on-track': CheckCircle2,
-         'at-risk': AlertCircle,
-      }[health] ?? CircleHelp;
-
-   return <Icon className={cn('size-4', healthClassName[health])} />;
+   return <ProjectHealthIcon health={health} className="size-4" />;
 }
 
 const pulseDateFormatter = new Intl.DateTimeFormat('es-CL', {

@@ -13,8 +13,9 @@ import type { ProjectDisplayProperty, ProjectBoardGroupBy } from '@/store/projec
 import { useProjectsViewStore } from '@/store/projects-view-store';
 import { ProjectBoardCardPreview, ProjectDragType } from './project-board-card';
 import { ProjectBoardColumn } from './project-board-column';
+import { NoUpdateIcon, projectHealthIconMap } from './project-health-icon';
 import { health as allHealth, priorities, status as allStatuses } from '@/lib/ui-catalog';
-import { CheckCircle2, CircleAlert, CircleDashed, CircleHelp } from 'lucide-react';
+import { CircleDashed } from 'lucide-react';
 import { useProjectCommands } from '@/src/data/projects';
 
 const prioritySortOrder: Record<string, number> = {
@@ -41,12 +42,7 @@ interface ProjectGroup {
 
 const statusIconMap = Object.fromEntries(allStatuses.map((item) => [item.id, item.icon]));
 const priorityIconMap = Object.fromEntries(priorities.map((item) => [item.id, item.icon]));
-const healthIconMap = {
-   'no-update': CircleHelp,
-   'off-track': CircleAlert,
-   'on-track': CheckCircle2,
-   'at-risk': CircleDashed,
-};
+const healthIconMap = projectHealthIconMap;
 
 export function ProjectBoard({
    projects,
@@ -369,6 +365,6 @@ function getGroupDefinitions(
       id: option.id,
       name: option.name,
       color: option.color,
-      icon: healthIconMap[option.id as keyof typeof healthIconMap] ?? CircleHelp,
+      icon: healthIconMap[option.id as keyof typeof healthIconMap] ?? NoUpdateIcon,
    }));
 }

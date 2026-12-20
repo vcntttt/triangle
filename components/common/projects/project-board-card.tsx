@@ -5,7 +5,7 @@ import { useDrag } from 'react-dnd';
 import { getEmptyImage } from 'react-dnd-html5-backend';
 import { format } from 'date-fns';
 import * as m from 'motion/react-m';
-import { CheckCircle2, CircleAlert, CircleDashed, CircleHelp } from 'lucide-react';
+import { ProjectHealthIcon } from './project-health-icon';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
 import type { Project } from '@/lib/models';
@@ -158,20 +158,12 @@ export function ProjectBoardCard({
                   ) : null}
 
                   {visibleProperties.health && (
-                     <div className="inline-flex items-center gap-1.5 rounded-md border border-border/50 px-2 py-1 text-xs text-muted-foreground">
+                     <div className="inline-flex items-center gap-1.5 rounded-full border border-input px-2.5 py-0.5 text-xs text-muted-foreground">
                         {(() => {
                            const health = getHealthMeta(project.health.id);
-                           const Icon =
-                              {
-                                 'no-update': CircleHelp,
-                                 'off-track': CircleAlert,
-                                 'on-track': CheckCircle2,
-                                 'at-risk': CircleDashed,
-                              }[health.id] ?? CircleHelp;
-
                            return (
                               <>
-                                 <Icon className="size-3.5" style={{ color: health.color }} />
+                                 <ProjectHealthIcon health={health.id} />
                                  <span>{health.name}</span>
                               </>
                            );
