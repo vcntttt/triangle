@@ -1,4 +1,5 @@
 import { currentUser } from '@/lib/current-user';
+import { getEffectiveProjectHealth } from '@/lib/project-health';
 import type {
    ProjectAttention,
    ProjectIconType,
@@ -23,6 +24,7 @@ export interface ProjectOptionLike {
    position?: number;
    listPosition?: number;
    boardPosition?: number;
+   updateCadenceDays?: number | null;
 }
 
 export interface ProjectLike {
@@ -39,6 +41,7 @@ export interface ProjectLike {
    status: string;
    priority?: string;
    health?: PresentationProject['health']['id'];
+   healthSetAt?: string | null;
    attention?: string;
    subtitle?: string | null;
    description?: string | null;
@@ -75,6 +78,10 @@ const priorityIconMap: Record<string, Priority['icon']> = Object.fromEntries(
 );
 
 const noUpdateHealth = health.find((item) => item.id === 'no-update') ?? health[0];
+
+function resolveHealth(healthId: string) {
+   return health.find((item) => item.id === healthId) ?? noUpdateHealth;
+}
 
 function resolveStatus(
    statusId: string,
@@ -132,6 +139,13 @@ export const toPresentationProject = (
    viewer: User = currentUser
 ): PresentationProject => {
    const resolvedStatus = resolveStatus(project.status, statusOptions);
+   const attention = resolveAttention(project.attention, attentionOptions);
+   const effectiveHealth = getEffectiveProjectHealth({
+      declared: project.health ?? 'no-update',
+      assessedAt: project.healthSetAt ?? project.latestUpdate?.createdAt ?? null,
+      cadenceDays: attentionOptions?.find((option) => option.id === attention.id)
+         ?.updateCadenceDays,
+   });
 
    return {
       id: project.id,
@@ -153,8 +167,23 @@ export const toPresentationProject = (
       targetDate: project.targetDate ?? null,
       lead: viewer,
       priority: resolvePriority(project.priority, priorityOptions),
-      attention: resolveAttention(project.attention, attentionOptions),
-      health: health.find((item) => item.id === (project.health ?? 'no-update')) ?? noUpdateHealth,
+      attention,
+      health: resolveHealth(effectiveHealth.health),
+      staleHealth:
+         effectiveHealth.isStale && effectiveHealth.daysSinceAssessment !== null
+            ? {
+                 declared: resolveHealth(effectiveHealth.declared),
+                 daysSinceAssessment: effectiveHealth.daysSinceAssessment,
+              }
+            : null,
       latestUpdate: project.latestUpdate ?? null,
    };
 };
+
+// Explains a decayed health in one line, for tooltips and the health popover.
+export function getStaleHealthLabel(project: PresentationProject): string | null {
+   const stale = project.staleHealth;
+   if (!stale) return null;
+   const days = stale.daysSinceAssessment === 1 ? '1 day' : `${stale.daysSinceAssessment} days`;
+   return `No update in ${days} · last reported ${stale.declared.name}`;
+}

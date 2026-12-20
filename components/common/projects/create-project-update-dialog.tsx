@@ -44,7 +44,7 @@ import {
 import { ProjectIconGlyph } from './project-icon';
 
 interface CreateProjectUpdateDialogProps {
-   project?: Pick<Project, 'id' | 'name' | 'health' | 'attention'>;
+   project?: Pick<Project, 'id' | 'name' | 'health' | 'staleHealth' | 'attention'>;
    open?: boolean;
    onOpenChange?: (open: boolean) => void;
    trigger?: ReactNode;
@@ -70,10 +70,12 @@ export function CreateProjectUpdateDialog({
    const healthListId = useId();
    const attentionListId = useId();
    const [projectId, setProjectId] = useState(update?.projectId ?? project?.id ?? '');
-   const [selectedHealth, setSelectedHealth] = useState<Health['id']>(
-      update?.health ??
-         (project?.health.id === 'no-update' || !project ? 'on-track' : project.health.id)
-   );
+   // Starts from the health last reported, not the decayed one shown while the project is stale.
+   const initialHealth = (): Health['id'] => {
+      const declared = project?.staleHealth?.declared.id ?? project?.health.id;
+      return update?.health ?? (declared && declared !== 'no-update' ? declared : 'on-track');
+   };
+   const [selectedHealth, setSelectedHealth] = useState<Health['id']>(initialHealth);
    const [selectedAttention, setSelectedAttention] = useState(update?.attention.id ?? 'a-su-ritmo');
    const [body, setBody] = useState(update?.body ?? '');
    const [areaMentions, setAreaMentions] = useState<
@@ -106,12 +108,7 @@ export function CreateProjectUpdateDialog({
 
    const resetForm = () => {
       setProjectId(update?.projectId ?? project?.id ?? '');
-      setSelectedHealth(
-         update?.health ??
-            (project?.health.id && project.health.id !== 'no-update'
-               ? project.health.id
-               : 'on-track')
-      );
+      setSelectedHealth(initialHealth());
       setSelectedAttention(update?.attention.id ?? project?.attention.id ?? 'a-su-ritmo');
       setBody(update?.body ?? '');
       setAreaMentions(update?.areaMentions ?? []);

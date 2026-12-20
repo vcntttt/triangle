@@ -14,6 +14,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Bell, Send } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Project } from '@/lib/models';
+import { getStaleHealthLabel } from '@/lib/projects-presentation';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { cn } from '@/lib/utils';
@@ -37,7 +38,8 @@ interface HealthPopoverProps {
 
 export function HealthPopover({ project }: HealthPopoverProps) {
    const [isComposing, setIsComposing] = useState(false);
-   const defaultHealth = project.health.id === 'no-update' ? 'on-track' : project.health.id;
+   const declaredHealth = project.staleHealth?.declared.id ?? project.health.id;
+   const defaultHealth = declaredHealth === 'no-update' ? 'on-track' : declaredHealth;
    const [draftHealth, setDraftHealth] = useState<Project['health']['id'] | null>(null);
    const [draftAttention, setDraftAttention] = useState<string | null>(null);
    const selectedHealth = draftHealth ?? defaultHealth;
@@ -51,6 +53,8 @@ export function HealthPopover({ project }: HealthPopoverProps) {
    const latestUpdateDate = project.latestUpdate
       ? updateDateFormatter.format(new Date(project.latestUpdate.createdAt))
       : updateDateFormatter.format(new Date(project.startDate));
+
+   const staleHealthLabel = getStaleHealthLabel(project);
 
    const handleCreateUpdate = async () => {
       const trimmedBody = body.trim();
@@ -90,6 +94,7 @@ export function HealthPopover({ project }: HealthPopoverProps) {
                className="flex items-center justify-center gap-1 h-7 px-2"
                size="sm"
                variant="ghost"
+               title={staleHealthLabel ?? undefined}
             >
                {getHealthIcon(project.health.id)}
                <span className="text-xs mt-[1px] ml-0.5 hidden xl:inline">
@@ -140,6 +145,12 @@ export function HealthPopover({ project }: HealthPopoverProps) {
                      <span className="text-xs text-muted-foreground">{latestUpdateDate}</span>
                   </div>
                </div>
+
+               {staleHealthLabel && (
+                  <p className="rounded-md bg-muted/60 px-2.5 py-1.5 text-xs text-muted-foreground">
+                     {staleHealthLabel}
+                  </p>
+               )}
 
                <div>
                   <p className="text-sm text-muted-foreground">

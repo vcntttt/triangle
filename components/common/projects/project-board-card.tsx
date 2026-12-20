@@ -9,7 +9,7 @@ import { ProjectHealthIcon } from './project-health-icon';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
 import type { Project } from '@/lib/models';
-import type { ProjectOptionLike } from '@/lib/projects-presentation';
+import { getStaleHealthLabel, type ProjectOptionLike } from '@/lib/projects-presentation';
 import { cn } from '@/lib/utils';
 import { usePinnedProjectsStore } from '@/store/pinned-projects-store';
 import type { ProjectBoardGroupBy, ProjectDisplayProperty } from '@/store/projects-view-store';
@@ -158,7 +158,10 @@ export function ProjectBoardCard({
                   ) : null}
 
                   {visibleProperties.health && (
-                     <div className="inline-flex items-center gap-1.5 rounded-full border border-input px-2.5 py-0.5 text-xs text-muted-foreground">
+                     <div
+                        className="inline-flex items-center gap-1.5 rounded-full border border-input px-2.5 py-0.5 text-xs text-muted-foreground"
+                        title={getStaleHealthLabel(project) ?? undefined}
+                     >
                         {(() => {
                            const health = getHealthMeta(project.health.id);
                            return (

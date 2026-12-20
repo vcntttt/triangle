@@ -14,6 +14,13 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
+   Select,
+   SelectContent,
+   SelectItem,
+   SelectTrigger,
+   SelectValue,
+} from '@/components/ui/select';
+import {
    Sheet,
    SheetContent,
    SheetDescription,
@@ -50,7 +57,18 @@ interface SheetState {
    optionId?: string;
    name: string;
    color: string;
+   // Attention only: days between expected updates, or 'none' to never decay health.
+   cadence: string;
 }
+
+const cadenceChoices = [
+   { value: '7', label: 'Every week' },
+   { value: '14', label: 'Every 2 weeks' },
+   { value: '30', label: 'Every month' },
+   { value: 'none', label: 'No updates expected' },
+];
+
+const toCadenceDays = (cadence: string) => (cadence === 'none' ? null : Number(cadence));
 
 const initialSheetState: SheetState = {
    open: false,
@@ -59,6 +77,7 @@ const initialSheetState: SheetState = {
    optionId: undefined,
    name: '',
    color: defaultColors[7],
+   cadence: 'none',
 };
 
 export function ProjectOptionsSettings() {
@@ -123,6 +142,7 @@ export function ProjectOptionsSettings() {
          optionId: undefined,
          name: '',
          color: defaultColors[7],
+         cadence: 'none',
       });
    };
 
@@ -134,6 +154,7 @@ export function ProjectOptionsSettings() {
          optionId: option.id,
          name: option.name,
          color: option.color,
+         cadence: option.updateCadenceDays ? String(option.updateCadenceDays) : 'none',
       });
    };
 
@@ -251,6 +272,7 @@ export function ProjectOptionsSettings() {
             await createProjectAttention({
                name: sheetState.name,
                color: sheetState.color,
+               updateCadenceDays: toCadenceDays(sheetState.cadence),
             });
             toast.success('Attention state created');
          } else if (sheetState.optionId) {
@@ -258,6 +280,7 @@ export function ProjectOptionsSettings() {
                id: sheetState.optionId,
                name: sheetState.name,
                color: sheetState.color,
+               updateCadenceDays: toCadenceDays(sheetState.cadence),
             });
             toast.success('Attention state updated');
          }
@@ -372,6 +395,40 @@ export function ProjectOptionsSettings() {
                         />
                      </div>
                   </div>
+
+                  {sheetState.type === 'attention' && (
+                     <div className="space-y-2">
+                        <Label htmlFor="option-cadence">Expected updates</Label>
+                        <Select
+                           value={sheetState.cadence}
+                           onValueChange={(cadence) =>
+                              setSheetState((state) => ({ ...state, cadence }))
+                           }
+                        >
+                           <SelectTrigger id="option-cadence" className="w-full">
+                              <SelectValue />
+                           </SelectTrigger>
+                           <SelectContent>
+                              {cadenceChoices.map((choice) => (
+                                 <SelectItem key={choice.value} value={choice.value}>
+                                    {choice.label}
+                                 </SelectItem>
+                              ))}
+                              {!cadenceChoices.some(
+                                 (choice) => choice.value === sheetState.cadence
+                              ) && (
+                                 <SelectItem value={sheetState.cadence}>
+                                    Every {sheetState.cadence} days
+                                 </SelectItem>
+                              )}
+                           </SelectContent>
+                        </Select>
+                        <p className="text-xs text-muted-foreground">
+                           Health drops to At Risk after one missed period and to Off Track after
+                           two.
+                        </p>
+                     </div>
+                  )}
 
                   <SheetFooter className="px-0">
                      <Button

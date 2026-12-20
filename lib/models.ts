@@ -98,6 +98,8 @@ export interface Project {
    priority: Priority;
    attention: ProjectAttention;
    health: Health;
+   // Set when the shown health decayed because the project went without an update.
+   staleHealth?: { declared: Health; daysSinceAssessment: number } | null;
    latestUpdate: ProjectUpdate | null;
 }
 

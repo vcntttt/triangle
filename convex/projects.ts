@@ -31,10 +31,32 @@ const defaultProjectPriorities = [
    { id: 'low', name: 'Low', color: '#22c55e', listPosition: 4, boardPosition: 4 },
 ];
 
+// updateCadenceDays is how often each attention expects a project update before health decays.
 const defaultProjectAttentions = [
-   { id: 'a-su-ritmo', name: 'A su ritmo', color: '#38bdf8', listPosition: 0, boardPosition: 0 },
-   { id: 'a-la-espera', name: 'A la espera', color: '#94a3b8', listPosition: 1, boardPosition: 1 },
-   { id: 'en-foco', name: 'En foco', color: '#ef4444', listPosition: 2, boardPosition: 2 },
+   {
+      id: 'a-su-ritmo',
+      name: 'A su ritmo',
+      color: '#38bdf8',
+      listPosition: 0,
+      boardPosition: 0,
+      updateCadenceDays: 14 as number | null,
+   },
+   {
+      id: 'a-la-espera',
+      name: 'A la espera',
+      color: '#94a3b8',
+      listPosition: 1,
+      boardPosition: 1,
+      updateCadenceDays: null as number | null,
+   },
+   {
+      id: 'en-foco',
+      name: 'En foco',
+      color: '#ef4444',
+      listPosition: 2,
+      boardPosition: 2,
+      updateCadenceDays: 7 as number | null,
+   },
 ];
 
 const defaultProjectAttentionId = defaultProjectAttentions[0].id;
@@ -139,6 +161,19 @@ function getProjectAttentionId(project: Pick<Doc<'projects'>, 'attention'>): str
    return project.attention ?? defaultProjectAttentionId;
 }
 
+// A stored null disables decay; a row that never set the field keeps its default cadence.
+function resolveAttentionCadence(id: string, stored: number | null | undefined): number | null {
+   if (stored !== undefined) return stored;
+   return defaultProjectAttentions.find((option) => option.id === id)?.updateCadenceDays ?? null;
+}
+
+function assertValidCadence(days: number | null | undefined) {
+   if (days === undefined || days === null) return;
+   if (!Number.isInteger(days) || days < 1 || days > 365) {
+      throw new Error('Update cadence must be a whole number of days between 1 and 365.');
+   }
+}
+
 async function serializeProject(
    ctx: QueryCtx | MutationCtx,
    project: Doc<'projects'>,
@@ -158,6 +193,11 @@ async function serializeProject(
       status: project.status,
       priority: project.priority,
       health: toProjectHealth(project.health ?? latestUpdate?.health ?? 'no-update'),
+      healthSetAt: project.healthSetAt
+         ? nowIso(project.healthSetAt)
+         : latestUpdate
+           ? nowIso(latestUpdate.createdAt)
+           : null,
       attention: getProjectAttentionId(project),
       targetDate: project.targetDate ? nowIso(project.targetDate) : null,
       latestUpdate: latestUpdate ? await serializeProjectUpdate(ctx, latestUpdate) : null,
@@ -402,10 +442,24 @@ export async function listOptions(ctx: QueryCtx, table: ProjectOptionTable) {
            ? defaultProjectPriorities
            : defaultProjectAttentions;
 
-   const values = new Map(defaults.map((item) => [item.id, { ...item }]));
+   const values = new Map<
+      string,
+      ReturnType<typeof serializeOption> & { updateCadenceDays?: number | null }
+   >(defaults.map((item) => [item.id, { ...item }]));
    for (const row of rows) {
       if (row.deletedAt === undefined) {
-         values.set(row.id, serializeOption(row));
+         values.set(
+            row.id,
+            table === 'projectAttentions'
+               ? {
+                    ...serializeOption(row),
+                    updateCadenceDays: resolveAttentionCadence(
+                       row.id,
+                       'updateCadenceDays' in row ? row.updateCadenceDays : undefined
+                    ),
+                 }
+               : serializeOption(row)
+         );
       } else {
          values.delete(row.id);
       }
@@ -502,9 +556,14 @@ function defaultOptionsFor(table: ProjectOptionTable) {
 async function saveOption(
    ctx: MutationCtx,
    table: ProjectOptionTable,
-   input: { name: string; color: string }
+   input: { name: string; color: string; updateCadenceDays?: number | null }
 ) {
    const id = toOptionId(input.name);
+   assertValidCadence(input.updateCadenceDays);
+   const cadence =
+      table === 'projectAttentions' && input.updateCadenceDays !== undefined
+         ? { updateCadenceDays: input.updateCadenceDays }
+         : {};
 
    if (!id) {
       throw new Error('Option name must contain letters or numbers.');
@@ -527,6 +586,7 @@ async function saveOption(
          color: input.color,
          listPosition: nextListPosition,
          boardPosition: nextBoardPosition,
+         ...cadence,
          deletedAt: undefined,
          updatedAt: now,
       });
@@ -539,6 +599,7 @@ async function saveOption(
       color: input.color,
       listPosition: nextListPosition,
       boardPosition: nextBoardPosition,
+      ...cadence,
       createdAt: now,
       updatedAt: now,
    });
@@ -549,8 +610,13 @@ async function saveOption(
 async function updateOption(
    ctx: MutationCtx,
    table: ProjectOptionTable,
-   input: { id: string; name: string; color: string }
+   input: { id: string; name: string; color: string; updateCadenceDays?: number | null }
 ) {
+   assertValidCadence(input.updateCadenceDays);
+   const cadence =
+      table === 'projectAttentions' && input.updateCadenceDays !== undefined
+         ? { updateCadenceDays: input.updateCadenceDays }
+         : {};
    const [existing, conflictingName] = await Promise.all([
       findOptionById(ctx, table, input.id),
       findOptionByName(ctx, table, input.name),
@@ -574,6 +640,7 @@ async function updateOption(
          color: input.color,
          listPosition: defaultOption?.listPosition ?? 0,
          boardPosition: defaultOption?.boardPosition ?? 0,
+         ...cadence,
          createdAt: now,
          updatedAt: now,
       });
@@ -583,6 +650,7 @@ async function updateOption(
    await ctx.db.patch(existing._id, {
       name: input.name,
       color: input.color,
+      ...cadence,
       updatedAt: now,
    });
 
@@ -841,6 +909,7 @@ export const create = mutation({
          status: input.status,
          priority: input.priority ?? 'no-priority',
          health: input.health ?? 'no-update',
+         ...(input.health && input.health !== 'no-update' ? { healthSetAt: now } : {}),
          attention: input.attention ?? defaultProjectAttentionId,
          createdAt: now,
          updatedAt: now,
@@ -866,7 +935,7 @@ export const update = mutation({
       await ctx.db.patch(id, {
          ...(input.status !== undefined ? { status: input.status } : {}),
          ...(input.priority !== undefined ? { priority: input.priority } : {}),
-         ...(input.health !== undefined ? { health: input.health } : {}),
+         ...(input.health !== undefined ? { health: input.health, healthSetAt: Date.now() } : {}),
          ...(input.attention !== undefined ? { attention: input.attention } : {}),
          updatedAt: Date.now(),
       });
@@ -1037,7 +1106,12 @@ export const createUpdate = mutation({
          createdAt: now,
          updatedAt: now,
       });
-      await ctx.db.patch(projectId, { health: input.health, attention, updatedAt: now });
+      await ctx.db.patch(projectId, {
+         health: input.health,
+         healthSetAt: now,
+         attention,
+         updatedAt: now,
+      });
 
       return serializeProjectUpdate(ctx, (await ctx.db.get(updateId))!);
    },
@@ -1094,6 +1168,7 @@ export const updateProjectUpdate = mutation({
       if (latest && latest._id === updateId) {
          await ctx.db.patch(update.projectId, {
             health: input.health,
+            ...(input.health !== update.health ? { healthSetAt: now } : {}),
             attention: input.attention ?? update.attention,
             updatedAt: now,
          });
@@ -1329,13 +1404,15 @@ export const reorderPriorities = mutation({
    },
 });
 
+const cadenceArg = v.optional(v.union(v.number(), v.null()));
+
 export const createAttention = mutation({
-   args: { name: v.string(), color: v.string() },
+   args: { name: v.string(), color: v.string(), updateCadenceDays: cadenceArg },
    handler: async (ctx, input) => saveOption(ctx, 'projectAttentions', input),
 });
 
 export const updateAttention = mutation({
-   args: { id: v.string(), name: v.string(), color: v.string() },
+   args: { id: v.string(), name: v.string(), color: v.string(), updateCadenceDays: cadenceArg },
    handler: async (ctx, input) => updateOption(ctx, 'projectAttentions', input),
 });
 

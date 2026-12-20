@@ -59,6 +59,8 @@ export default defineSchema({
       id: v.string(),
       name: v.string(),
       color: v.string(),
+      // Days between expected project updates; null disables health decay, absent uses the default.
+      updateCadenceDays: v.optional(v.union(v.number(), v.null())),
       listPosition: v.optional(v.number()),
       boardPosition: v.optional(v.number()),
       position: v.optional(v.number()),
@@ -83,6 +85,8 @@ export default defineSchema({
       status: v.string(),
       priority: v.string(),
       health: v.optional(v.string()),
+      // When health was last declared, by an update or directly; drives health decay.
+      healthSetAt: v.optional(v.number()),
       attention: v.optional(v.string()),
       targetDate: v.optional(v.number()),
       createdAt: v.number(),
