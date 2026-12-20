@@ -35,6 +35,73 @@ interface GroupIssuesProps {
 
 const emptyPriorities: ProjectOptionLike[] = [];
 
+export function IssueGroupHeader({
+   status,
+   count,
+   isCollapsed,
+   allowCreate,
+   isGrid = false,
+   onToggleCollapse,
+   onCreate,
+}: {
+   status: Status;
+   count: number;
+   isCollapsed: boolean;
+   allowCreate: boolean;
+   isGrid?: boolean;
+   onToggleCollapse?: (statusId: string) => void;
+   onCreate: (status: Status) => void;
+}) {
+   return (
+      <div
+         className={cn('flex h-full w-full items-center justify-between', isGrid ? 'px-3' : 'px-5')}
+      >
+         <div className="flex items-center gap-2">
+            <Button
+               type="button"
+               className="size-6 text-muted-foreground hover:text-foreground"
+               size="icon"
+               variant="ghost"
+               aria-expanded={!isCollapsed}
+               aria-label={
+                  isCollapsed ? `Expandir estado ${status.name}` : `Colapsar estado ${status.name}`
+               }
+               title={isCollapsed ? 'Expandir estado' : 'Colapsar estado'}
+               onClick={() => onToggleCollapse?.(status.id)}
+            >
+               {isCollapsed ? (
+                  <ChevronRight className="size-3.5" />
+               ) : (
+                  <ChevronDown className="size-3.5" />
+               )}
+            </Button>
+            <status.icon />
+            <span className="text-[13px] font-medium leading-none text-card-foreground">
+               {status.name}
+            </span>
+            <span className="text-[13px] font-normal leading-none tabular-nums text-muted-foreground/75">
+               {count}
+            </span>
+         </div>
+
+         {allowCreate ? (
+            <Button
+               className="size-6"
+               size="icon"
+               variant="ghost"
+               aria-label={`Crear issue en ${status.name}`}
+               onClick={(e) => {
+                  e.stopPropagation();
+                  onCreate(status);
+               }}
+            >
+               <Plus className="size-4" />
+            </Button>
+         ) : null}
+      </div>
+   );
+}
+
 export const GroupIssues = memo(function GroupIssues({
    status,
    issues,
@@ -83,56 +150,15 @@ export const GroupIssues = memo(function GroupIssues({
                isViewTypeGrid ? 'h-[48px] rounded-t-lg' : 'h-9'
             )}
          >
-            <div
-               className={cn(
-                  'flex h-full w-full items-center justify-between',
-                  isViewTypeGrid ? 'px-3' : 'px-5'
-               )}
-            >
-               <div className="flex items-center gap-2">
-                  <Button
-                     type="button"
-                     className="size-6 text-muted-foreground hover:text-foreground"
-                     size="icon"
-                     variant="ghost"
-                     aria-expanded={!isCollapsed}
-                     aria-label={
-                        isCollapsed
-                           ? `Expandir estado ${status.name}`
-                           : `Colapsar estado ${status.name}`
-                     }
-                     title={isCollapsed ? 'Expandir estado' : 'Colapsar estado'}
-                     onClick={() => onToggleStatusCollapse?.(status.id)}
-                  >
-                     {isCollapsed ? (
-                        <ChevronRight className="size-3.5" />
-                     ) : (
-                        <ChevronDown className="size-3.5" />
-                     )}
-                  </Button>
-                  <status.icon />
-                  <span className="text-[13px] font-medium leading-none text-card-foreground">
-                     {status.name}
-                  </span>
-                  <span className="text-[13px] font-normal leading-none tabular-nums text-muted-foreground/75">
-                     {count}
-                  </span>
-               </div>
-
-               {allowCreate ? (
-                  <Button
-                     className="size-6"
-                     size="icon"
-                     variant="ghost"
-                     onClick={(e) => {
-                        e.stopPropagation();
-                        openModal(status, undefined, null);
-                     }}
-                  >
-                     <Plus className="size-4" />
-                  </Button>
-               ) : null}
-            </div>
+            <IssueGroupHeader
+               status={status}
+               count={count}
+               isCollapsed={isCollapsed}
+               allowCreate={allowCreate}
+               isGrid={isViewTypeGrid}
+               onToggleCollapse={onToggleStatusCollapse}
+               onCreate={(nextStatus) => openModal(nextStatus, undefined, null)}
+            />
          </div>
 
          {!isCollapsed && viewType === 'list' ? (

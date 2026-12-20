@@ -45,32 +45,34 @@ export function IssueEnvironmentSelector({
                <span className="max-w-[160px] truncate">{issueEnvironmentLabels[environment]}</span>
             </Button>
          </PopoverTrigger>
-         <PopoverContent className="w-44 p-0" align="start">
-            <Command>
-               <CommandList>
-                  <CommandGroup>
-                     {issueEnvironments.map((item) => {
-                        const Icon = environmentIcons[item];
+         {open ? (
+            <PopoverContent className="w-44 p-0" align="start">
+               <Command>
+                  <CommandList>
+                     <CommandGroup>
+                        {issueEnvironments.map((item) => {
+                           const Icon = environmentIcons[item];
 
-                        return (
-                           <CommandItem
-                              key={item}
-                              value={item}
-                              onSelect={() => {
-                                 onChange(item);
-                                 setOpen(false);
-                              }}
-                           >
-                              <Icon className="size-4 text-muted-foreground" />
-                              <span>{issueEnvironmentLabels[item]}</span>
-                              {environment === item && <CheckIcon className="ml-auto size-4" />}
-                           </CommandItem>
-                        );
-                     })}
-                  </CommandGroup>
-               </CommandList>
-            </Command>
-         </PopoverContent>
+                           return (
+                              <CommandItem
+                                 key={item}
+                                 value={item}
+                                 onSelect={() => {
+                                    onChange(item);
+                                    setOpen(false);
+                                 }}
+                              >
+                                 <Icon className="size-4 text-muted-foreground" />
+                                 <span>{issueEnvironmentLabels[item]}</span>
+                                 {environment === item && <CheckIcon className="ml-auto size-4" />}
+                              </CommandItem>
+                           );
+                        })}
+                     </CommandGroup>
+                  </CommandList>
+               </Command>
+            </PopoverContent>
+         ) : null}
       </Popover>
    );
 }

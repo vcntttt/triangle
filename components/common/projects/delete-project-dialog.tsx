@@ -22,7 +22,15 @@ interface DeleteProjectDialogProps {
 
 type DeleteMode = 'unlink' | 'withIssues';
 
-export function DeleteProjectDialog({ project, open, onOpenChange }: DeleteProjectDialogProps) {
+export function DeleteProjectDialog(props: DeleteProjectDialogProps) {
+   if (!props.open) {
+      return null;
+   }
+
+   return <DeleteProjectDialogContent {...props} />;
+}
+
+function DeleteProjectDialogContent({ project, open, onOpenChange }: DeleteProjectDialogProps) {
    const { deleteProject } = useProjectCommands();
    const navigate = useNavigate();
    const isOnProjectPage = useRouterState({

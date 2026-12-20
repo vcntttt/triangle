@@ -38,11 +38,16 @@ import { Button } from '@/components/ui/button';
 import { CustomDragLayer } from './issue-grid';
 import { GroupIssues } from './group-issues';
 import { getIssueListRows } from './group-issue-rows';
+import { VirtualizedIssuesList, type VirtualizedIssueGroup } from './virtualized-issues-list';
 import { IssueActionCommand, type IssueActionKind } from './issue-action-command';
-import { IssueDetail } from './issue-detail';
-import { IssueInsightsPanel } from './issue-insights-panel';
 import { SearchIssues } from './search-issues';
 
+const IssueDetail = lazy(() =>
+   import('./issue-detail').then((module) => ({ default: module.IssueDetail }))
+);
+const IssueInsightsPanel = lazy(() =>
+   import('./issue-insights-panel').then((module) => ({ default: module.IssueInsightsPanel }))
+);
 const IssueDependencyGraph = lazy(() =>
    import('./issue-dependency-graph').then((module) => ({ default: module.IssueDependencyGraph }))
 );
@@ -651,15 +656,17 @@ function IssuesWorkspaceContent({
             />
          ) : selectedIssue ? (
             <div className="h-full">
-               <IssueDetail
-                  issueId={selectedIssue.id}
-                  initialIssue={selectedIssue}
-                  onDelete={navigateToAdjacentIssue}
-                  onArchive={navigateToAdjacentIssue}
-                  onMobileBack={handleClearSelectedIssue}
-                  mobileBack
-                  onClose={handleClearSelectedIssue}
-               />
+               <Suspense fallback={<div className="h-full w-full bg-container" aria-busy="true" />}>
+                  <IssueDetail
+                     issueId={selectedIssue.id}
+                     initialIssue={selectedIssue}
+                     onDelete={navigateToAdjacentIssue}
+                     onArchive={navigateToAdjacentIssue}
+                     onMobileBack={handleClearSelectedIssue}
+                     mobileBack
+                     onClose={handleClearSelectedIssue}
+                  />
+               </Suspense>
             </div>
          ) : (
             <IssuesListPanel
@@ -907,13 +914,17 @@ function DesktopIssuesWorkspace({
                   minSize={18}
                   className="min-w-0"
                >
-                  <IssueInsightsPanel
-                     issues={insightsIssues}
-                     statuses={insightsStatuses}
-                     priorities={insightsPriorities}
-                     focus={insightsFocus}
-                     onFocusChange={onInsightsFocusChange}
-                  />
+                  <Suspense
+                     fallback={<div className="h-full w-full bg-container" aria-busy="true" />}
+                  >
+                     <IssueInsightsPanel
+                        issues={insightsIssues}
+                        statuses={insightsStatuses}
+                        priorities={insightsPriorities}
+                        focus={insightsFocus}
+                        onFocusChange={onInsightsFocusChange}
+                     />
+                  </Suspense>
                </ResizablePanel>
             </>
          ) : null}
@@ -934,15 +945,17 @@ function SelectedIssueDetail({
 
    return (
       <div className={cn('h-full', isExpanded && 'fixed inset-0 z-50')}>
-         <IssueDetail
-            issueId={selectedIssue.id}
-            initialIssue={selectedIssue}
-            onDelete={onDeleteOrArchive}
-            onArchive={onDeleteOrArchive}
-            onClose={onClearSelectedIssue}
-            expanded={isExpanded}
-            onExpandedChange={setIsExpanded}
-         />
+         <Suspense fallback={<div className="h-full w-full bg-container" aria-busy="true" />}>
+            <IssueDetail
+               issueId={selectedIssue.id}
+               initialIssue={selectedIssue}
+               onDelete={onDeleteOrArchive}
+               onArchive={onDeleteOrArchive}
+               onClose={onClearSelectedIssue}
+               expanded={isExpanded}
+               onExpandedChange={setIsExpanded}
+            />
+         </Suspense>
       </div>
    );
 }
@@ -993,6 +1006,31 @@ function IssuesListPanel({
       [displayIssues, display, initialPriorities, initialStatuses, projects, showEmptyStatuses]
    );
    const showCompletedSummary = hideCompletedIssues && completedIssuesCount > 0 && completedStatus;
+   const virtualizedGroups = useMemo<VirtualizedIssueGroup[]>(() => {
+      if (viewType !== 'list') {
+         return [];
+      }
+
+      const statusById = new Map(statuses.map((status) => [status.id, status]));
+      return displayGroups.map((group) => ({
+         status: statusById.get(group.id) ?? {
+            id: group.id,
+            name: group.name,
+            color: group.color,
+            icon: () => null,
+         },
+         issues: group.issues,
+         isCollapsed: collapsedStatusIds.has(group.id),
+         allowCreate: group.isStatusGroup,
+      }));
+   }, [collapsedStatusIds, displayGroups, statuses, viewType]);
+   const completedSummary = useMemo(
+      () =>
+         showCompletedSummary
+            ? { color: completedStatus.color, count: completedIssuesCount }
+            : null,
+      [completedIssuesCount, completedStatus, showCompletedSummary]
+   );
 
    return (
       <div
@@ -1058,6 +1096,19 @@ function IssuesListPanel({
                      onSelectIssue={onSelectIssue}
                   />
                </Suspense>
+            ) : viewType === 'list' ? (
+               <VirtualizedIssuesList
+                  groups={virtualizedGroups}
+                  priorities={initialPriorities}
+                  selectedIssueIdentifier={selectedIssueIdentifier}
+                  selectedIssueIds={selectedIssueIds}
+                  collapsedParentIds={collapsedParentIds}
+                  onSelectIssue={onSelectIssue}
+                  onToggleIssueSelection={onToggleIssueSelection}
+                  onToggleParentCollapse={onToggleParentCollapse}
+                  onToggleStatusCollapse={onToggleStatusCollapse}
+                  completedSummary={completedSummary}
+               />
             ) : (
                <div className={cn('h-full overflow-auto', isViewTypeGrid && 'overflow-x-auto')}>
                   <div className={cn(isViewTypeGrid && 'flex h-full gap-3 px-2 py-2 min-w-max')}>

@@ -1087,7 +1087,13 @@ export function IssueDetail({
                            const subissueStatus = childIssue?.status ?? subissue.status;
                            const subissuePriority = childIssue?.priority ?? subissue.priority;
                            const subissueLabels = childIssue?.labels ?? [];
-                           const subissueDescription = childIssue?.description.trim();
+                           const subissueDescription = (
+                              ('description' in subissue && typeof subissue.description === 'string'
+                                 ? subissue.description
+                                 : null) ??
+                              childIssue?.description ??
+                              ''
+                           ).trim();
                            const hasSubissueDescription = Boolean(subissueDescription);
                            const hasSubissueLabels = subissueLabels.length > 0;
 

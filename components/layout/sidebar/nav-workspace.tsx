@@ -141,6 +141,7 @@ export function NavWorkspace() {
 
 function ProjectMenuItem({ project, isActive }: { project: Project; isActive: boolean }) {
    const navigate = useNavigate();
+   const [menuOpen, setMenuOpen] = useState(false);
    const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
    const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
@@ -154,7 +155,7 @@ function ProjectMenuItem({ project, isActive }: { project: Project; isActive: bo
 
    return (
       <>
-         <ContextMenu>
+         <ContextMenu onOpenChange={setMenuOpen}>
             <ContextMenuTrigger asChild>
                <SidebarMenuItem>
                   <SidebarMenuButton asChild isActive={isActive}>
@@ -169,20 +170,22 @@ function ProjectMenuItem({ project, isActive }: { project: Project; isActive: bo
                   </SidebarMenuButton>
                </SidebarMenuItem>
             </ContextMenuTrigger>
-            <ContextMenuContent className="w-56">
-               <ContextMenuItem onSelect={handleOpenProject}>
-                  <FolderOpen className="size-4" />
-                  Open project
-               </ContextMenuItem>
-               <ContextMenuItem onSelect={() => setUpdateDialogOpen(true)}>
-                  <Radio className="size-4" />
-                  New update
-               </ContextMenuItem>
-               <ContextMenuItem onSelect={() => setDeleteDialogOpen(true)} variant="destructive">
-                  <Trash2 className="size-4" />
-                  Delete project…
-               </ContextMenuItem>
-            </ContextMenuContent>
+            {menuOpen ? (
+               <ContextMenuContent className="w-56">
+                  <ContextMenuItem onSelect={handleOpenProject}>
+                     <FolderOpen className="size-4" />
+                     Open project
+                  </ContextMenuItem>
+                  <ContextMenuItem onSelect={() => setUpdateDialogOpen(true)}>
+                     <Radio className="size-4" />
+                     New update
+                  </ContextMenuItem>
+                  <ContextMenuItem onSelect={() => setDeleteDialogOpen(true)} variant="destructive">
+                     <Trash2 className="size-4" />
+                     Delete project…
+                  </ContextMenuItem>
+               </ContextMenuContent>
+            ) : null}
          </ContextMenu>
          <CreateProjectUpdateDialog
             project={project}

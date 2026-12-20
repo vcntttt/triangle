@@ -17,29 +17,8 @@ import { IssueChip, issueChipDotClassName, issueMetaChipClassName } from './issu
 
 export function LabelSelector({ issueId }: { issueId: string }) {
    const [open, setOpen] = useState(false);
-   const allLabels = useLabelOptions();
-   const { issues, addIssueLabel, removeIssueLabel } = useIssuesData();
-   const currentLabels = useMemo(
-      () => issues.find((issue) => issue.id === issueId)?.labels ?? [],
-      [issues, issueId]
-   );
-
-   const selectedIds = useMemo(
-      () => new Set(currentLabels.map((label) => label.id)),
-      [currentLabels]
-   );
-
-   const handleToggle = (labelId: string) => {
-      const label = allLabels.find((item) => item.id === labelId);
-      if (!label) return;
-
-      if (selectedIds.has(labelId)) {
-         removeIssueLabel(issueId, labelId);
-         return;
-      }
-
-      addIssueLabel(issueId, label);
-   };
+   const { getIssueById } = useIssuesData();
+   const currentLabels = getIssueById(issueId)?.labels ?? [];
 
    return (
       <Popover open={open} onOpenChange={setOpen}>
@@ -67,38 +46,71 @@ export function LabelSelector({ issueId }: { issueId: string }) {
                )}
             </button>
          </PopoverTrigger>
-         <PopoverContent className="border-input w-64 p-0" align="start">
-            <Command>
-               <CommandInput placeholder="Set labels..." />
-               <CommandList>
-                  <CommandEmpty>No labels found.</CommandEmpty>
-                  <CommandGroup>
-                     {allLabels.map((label) => {
-                        const isSelected = selectedIds.has(label.id);
-
-                        return (
-                           <CommandItem
-                              key={label.id}
-                              value={label.name}
-                              onSelect={() => handleToggle(label.id)}
-                              className="flex items-center justify-between"
-                           >
-                              <div className="flex items-center gap-2">
-                                 <span
-                                    className="inline-block size-3 rounded-full"
-                                    style={{ backgroundColor: label.color }}
-                                    aria-hidden="true"
-                                 />
-                                 {label.name}
-                              </div>
-                              {isSelected && <CheckIcon size={16} className="ml-auto" />}
-                           </CommandItem>
-                        );
-                     })}
-                  </CommandGroup>
-               </CommandList>
-            </Command>
-         </PopoverContent>
+         {open ? <LabelSelectorContent issueId={issueId} currentLabels={currentLabels} /> : null}
       </Popover>
+   );
+}
+
+function LabelSelectorContent({
+   issueId,
+   currentLabels,
+}: {
+   issueId: string;
+   currentLabels: NonNullable<
+      ReturnType<ReturnType<typeof useIssuesData>['getIssueById']>
+   >['labels'];
+}) {
+   const allLabels = useLabelOptions();
+   const { addIssueLabel, removeIssueLabel } = useIssuesData();
+   const selectedIds = useMemo(
+      () => new Set(currentLabels.map((label) => label.id)),
+      [currentLabels]
+   );
+
+   const handleToggle = (labelId: string) => {
+      const label = allLabels.find((item) => item.id === labelId);
+      if (!label) return;
+
+      if (selectedIds.has(labelId)) {
+         removeIssueLabel(issueId, labelId);
+         return;
+      }
+
+      addIssueLabel(issueId, label);
+   };
+
+   return (
+      <PopoverContent className="border-input w-64 p-0" align="start">
+         <Command>
+            <CommandInput placeholder="Set labels..." />
+            <CommandList>
+               <CommandEmpty>No labels found.</CommandEmpty>
+               <CommandGroup>
+                  {allLabels.map((label) => {
+                     const isSelected = selectedIds.has(label.id);
+
+                     return (
+                        <CommandItem
+                           key={label.id}
+                           value={label.name}
+                           onSelect={() => handleToggle(label.id)}
+                           className="flex items-center justify-between"
+                        >
+                           <div className="flex items-center gap-2">
+                              <span
+                                 className="inline-block size-3 rounded-full"
+                                 style={{ backgroundColor: label.color }}
+                                 aria-hidden="true"
+                              />
+                              {label.name}
+                           </div>
+                           {isSelected && <CheckIcon size={16} className="ml-auto" />}
+                        </CommandItem>
+                     );
+                  })}
+               </CommandGroup>
+            </CommandList>
+         </Command>
+      </PopoverContent>
    );
 }
