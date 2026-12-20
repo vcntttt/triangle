@@ -9,6 +9,7 @@ import {
    ArrowLeft,
    Check,
    Clipboard,
+   FlaskConical,
    FolderKanban,
    FolderOpen,
    Home,
@@ -113,7 +114,7 @@ export function CommandPalette() {
 
    const close = () => setOpen(false);
    const navigateTo = (
-      to: '/home' | '/issues' | '/my-work' | '/projects' | '/pulse' | '/settings'
+      to: '/home' | '/issues' | '/my-work' | '/projects' | '/pulse' | '/experiments' | '/settings'
    ) => {
       close();
       void navigate({ to });
@@ -263,26 +264,37 @@ export function CommandPalette() {
                            <CommandItem onSelect={() => navigateTo('/home')}>
                               <Home className="size-4" />
                               Home
+                              <CommandShortcut>G H</CommandShortcut>
                            </CommandItem>
                            <CommandItem onSelect={() => navigateTo('/issues')}>
                               <ListTodo className="size-4" />
                               Issues
+                              <CommandShortcut>G I</CommandShortcut>
                            </CommandItem>
                            <CommandItem onSelect={() => navigateTo('/my-work')}>
                               <UserRound className="size-4" />
                               My work
+                              <CommandShortcut>G M</CommandShortcut>
                            </CommandItem>
                            <CommandItem onSelect={() => navigateTo('/projects')}>
                               <FolderKanban className="size-4" />
                               Projects
+                              <CommandShortcut>G P</CommandShortcut>
                            </CommandItem>
                            <CommandItem onSelect={() => navigateTo('/pulse')}>
                               <Activity className="size-4" />
                               Pulse
+                              <CommandShortcut>G U</CommandShortcut>
+                           </CommandItem>
+                           <CommandItem onSelect={() => navigateTo('/experiments')}>
+                              <FlaskConical className="size-4" />
+                              Experiments
+                              <CommandShortcut>G E</CommandShortcut>
                            </CommandItem>
                            <CommandItem onSelect={() => navigateTo('/settings')}>
                               <Settings className="size-4" />
                               Settings
+                              <CommandShortcut>G S</CommandShortcut>
                            </CommandItem>
                         </CommandGroup>
                         <CommandSeparator />

@@ -12,9 +12,49 @@ import { useShortcutsHelpStore } from '@/store/shortcuts-help-store';
 
 const shortcuts = [
    {
+      action: 'Command palette',
+      keys: 'Cmd/Ctrl + K',
+      context: 'Global',
+   },
+   {
       action: 'Create issue',
       keys: 'C',
-      context: 'Issues',
+      context: 'Global',
+   },
+   {
+      action: 'Go to Home',
+      keys: 'G then H',
+      context: 'Navigation',
+   },
+   {
+      action: 'Go to Issues',
+      keys: 'G then I',
+      context: 'Navigation',
+   },
+   {
+      action: 'Go to My work',
+      keys: 'G then M',
+      context: 'Navigation',
+   },
+   {
+      action: 'Go to Projects',
+      keys: 'G then P',
+      context: 'Navigation',
+   },
+   {
+      action: 'Go to Pulse',
+      keys: 'G then U',
+      context: 'Navigation',
+   },
+   {
+      action: 'Go to Experiments',
+      keys: 'G then E',
+      context: 'Navigation',
+   },
+   {
+      action: 'Go to Settings',
+      keys: 'G then S',
+      context: 'Navigation',
    },
    {
       action: 'Open project picker',
@@ -74,7 +114,7 @@ const shortcuts = [
    {
       action: 'Open shortcuts help',
       keys: '?',
-      context: 'Issues',
+      context: 'Global',
    },
    {
       action: 'Toggle sidebar',
@@ -113,29 +153,38 @@ export function ShortcutsHelpProvider() {
                </DialogDescription>
             </DialogHeader>
 
-            <div className="flex flex-col gap-2">
-               {shortcuts.map((shortcut) => (
-                  <div
-                     key={`${shortcut.action}-${shortcut.keys}`}
-                     className="flex items-center justify-between rounded-md border px-3 py-2"
-                  >
-                     <div className="min-w-0">
-                        <p className="text-sm font-medium">{shortcut.action}</p>
-                        <p className="text-xs text-muted-foreground">{shortcut.context}</p>
+            <div className="flex max-h-[65vh] flex-col gap-2 overflow-y-auto pr-1">
+               {shortcuts.map((shortcut) => {
+                  const isSequence = shortcut.keys.includes(' then ');
+                  const separator = isSequence ? ' then ' : ' + ';
+                  const parts = shortcut.keys.split(separator);
+                  return (
+                     <div
+                        key={`${shortcut.action}-${shortcut.keys}`}
+                        className="flex items-center justify-between rounded-md border px-3 py-2"
+                     >
+                        <div className="min-w-0">
+                           <p className="text-sm font-medium">{shortcut.action}</p>
+                           <p className="text-xs text-muted-foreground">{shortcut.context}</p>
+                        </div>
+                        <KbdGroup>
+                           {parts.map((part, index) => (
+                              <span
+                                 key={`${shortcut.action}-${part}`}
+                                 className="flex items-center gap-1"
+                              >
+                                 <Kbd>{part}</Kbd>
+                                 {index < parts.length - 1 ? (
+                                    <span className="text-xs text-muted-foreground">
+                                       {isSequence ? 'then' : '+'}
+                                    </span>
+                                 ) : null}
+                              </span>
+                           ))}
+                        </KbdGroup>
                      </div>
-                     <KbdGroup>
-                        {shortcut.keys.split(' + ').map((part, index, parts) => (
-                           <span
-                              key={`${shortcut.action}-${part}`}
-                              className="flex items-center gap-1"
-                           >
-                              <Kbd>{part}</Kbd>
-                              {index < parts.length - 1 && <span>+</span>}
-                           </span>
-                        ))}
-                     </KbdGroup>
-                  </div>
-               ))}
+                  );
+               })}
             </div>
          </DialogContent>
       </Dialog>
