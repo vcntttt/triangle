@@ -9,7 +9,7 @@ export const defaultIssueStatuses = [
    { id: 'in-progress', name: 'In Progress', color: '#facc15', type: 'started' as const },
    { id: 'technical-review', name: 'Technical Review', color: '#22c55e', type: 'started' as const },
    { id: 'paused', name: 'Paused', color: '#0ea5e9', type: 'unstarted' as const },
-   { id: 'completed', name: 'Completed', color: '#8b5cf6', type: 'completed' as const },
+   { id: 'completed', name: 'Done', color: '#5e69d1', type: 'completed' as const },
 ];
 const slug = (value: string) =>
    value

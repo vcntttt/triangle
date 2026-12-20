@@ -26,165 +26,63 @@ export type {
 
 export const BacklogIcon: React.FC = () => {
    return (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
          <circle
             cx="7"
             cy="7"
-            r="6"
-            fill="none"
-            stroke="#bec2c8"
-            strokeWidth="2"
-            strokeDasharray="1.4 1.74"
-            strokeDashoffset="0.65"
-         ></circle>
-         <circle
-            className="progress"
-            cx="7"
-            cy="7"
-            r="2"
-            fill="none"
-            stroke="#bec2c8"
-            strokeWidth="4"
-            strokeDasharray="0 100"
-            strokeDashoffset="0"
-            transform="rotate(-90 7 7)"
-         ></circle>
+            r="5.5"
+            stroke="#8a8f98"
+            strokeWidth="1.4"
+            strokeDasharray="1.8 2.1"
+            strokeLinecap="round"
+         />
       </svg>
    );
 };
 
 export const PausedIcon: React.FC = () => {
    return (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-         <circle
-            cx="7"
-            cy="7"
-            r="6"
-            fill="none"
-            stroke="#0ea5e9"
-            strokeWidth="2"
-            strokeDasharray="3.14 0"
-            strokeDashoffset="-0.7"
-         ></circle>
-         <circle
-            className="progress"
-            cx="7"
-            cy="7"
-            r="2"
-            fill="none"
-            stroke="#0ea5e9"
-            strokeWidth="4"
-            strokeDasharray="6.2517693806436885 100"
-            strokeDashoffset="0"
-            transform="rotate(-90 7 7)"
-         ></circle>
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+         <circle cx="7" cy="7" r="5.5" stroke="#0ea5e9" strokeWidth="1.5" />
+         <rect x="5.2" y="4.7" width="1.2" height="4.6" rx="0.5" fill="#0ea5e9" />
+         <rect x="7.6" y="4.7" width="1.2" height="4.6" rx="0.5" fill="#0ea5e9" />
       </svg>
    );
 };
 
 export const ToDoIcon: React.FC = () => {
    return (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-         <circle
-            cx="7"
-            cy="7"
-            r="6"
-            fill="none"
-            stroke="#e2e2e2"
-            strokeWidth="2"
-            strokeDasharray="3.14 0"
-            strokeDashoffset="-0.7"
-         ></circle>
-         <circle
-            className="progress"
-            cx="7"
-            cy="7"
-            r="2"
-            fill="none"
-            stroke="#e2e2e2"
-            strokeWidth="4"
-            strokeDasharray="0 100"
-            strokeDashoffset="0"
-            transform="rotate(-90 7 7)"
-         ></circle>
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+         <circle cx="7" cy="7" r="5.5" stroke="#c9ccd1" strokeWidth="1.5" />
       </svg>
    );
 };
 
 export const InProgressIcon: React.FC = () => {
    return (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-         <circle
-            cx="7"
-            cy="7"
-            r="6"
-            fill="none"
-            stroke="#facc15"
-            strokeWidth="2"
-            strokeDasharray="3.14 0"
-            strokeDashoffset="-0.7"
-         ></circle>
-         <circle
-            className="progress"
-            cx="7"
-            cy="7"
-            r="2"
-            fill="none"
-            stroke="#facc15"
-            strokeWidth="4"
-            strokeDasharray="2.0839231268812295 100"
-            strokeDashoffset="0"
-            transform="rotate(-90 7 7)"
-         ></circle>
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+         <circle cx="7" cy="7" r="5.5" stroke="#f2c94c" strokeWidth="1.5" />
+         <path d="M7 3.25A3.75 3.75 0 0 1 7 10.75Z" fill="#f2c94c" />
       </svg>
    );
 };
 
 export const TechnicalReviewIcon: React.FC = () => {
    return (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-         <circle
-            cx="7"
-            cy="7"
-            r="6"
-            fill="none"
-            stroke="#22c55e"
-            strokeWidth="2"
-            strokeDasharray="3.14 0"
-            strokeDashoffset="-0.7"
-         ></circle>
-         <circle
-            className="progress"
-            cx="7"
-            cy="7"
-            r="2"
-            fill="none"
-            stroke="#22c55e"
-            strokeWidth="4"
-            strokeDasharray="4.167846253762459 100"
-            strokeDashoffset="0"
-            transform="rotate(-90 7 7)"
-         ></circle>
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+         <circle cx="7" cy="7" r="5.5" stroke="#22c55e" strokeWidth="1.5" />
+         <path d="M7 3.25A3.75 3.75 0 1 1 3.25 7H7Z" fill="#22c55e" />
       </svg>
    );
 };
 
 export const CompletedIcon: React.FC = () => {
    return (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-         <circle
-            cx="7"
-            cy="7"
-            r="6"
-            fill="none"
-            stroke="#8b5cf6"
-            strokeWidth="2"
-            strokeDasharray="3.14 0"
-            strokeDashoffset="-0.7"
-         />
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+         <circle cx="7" cy="7" r="6" fill="#5e69d1" />
          <path
-            d="M4.5 7L6.5 9L9.5 5"
-            stroke="#8b5cf6"
+            d="M4.5 7.2L6.2 8.9L9.6 5.2"
+            stroke="#ffffff"
             strokeWidth="1.5"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -195,7 +93,7 @@ export const CompletedIcon: React.FC = () => {
 
 export const ArchivedIcon: React.FC = () => {
    return (
-      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
          <rect
             x="2.25"
             y="3.25"
@@ -203,9 +101,9 @@ export const ArchivedIcon: React.FC = () => {
             height="7.5"
             rx="1.25"
             stroke="#71717a"
-            strokeWidth="1.5"
+            strokeWidth="1.4"
          />
-         <path d="M4.5 6.5H9.5" stroke="#71717a" strokeWidth="1.5" strokeLinecap="round" />
+         <path d="M4.5 6.5H9.5" stroke="#71717a" strokeWidth="1.4" strokeLinecap="round" />
       </svg>
    );
 };
@@ -213,13 +111,8 @@ export const ArchivedIcon: React.FC = () => {
 export const CanceledIcon: React.FC = () => {
    return (
       <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-         <circle cx="7" cy="7" r="6" stroke="#ef4444" strokeWidth="2" />
-         <path
-            d="M4.75 4.75L9.25 9.25M9.25 4.75L4.75 9.25"
-            stroke="#ef4444"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-         />
+         <circle cx="7" cy="7" r="6" fill="#6e717a" />
+         <path d="M5 5L9 9M9 5L5 9" stroke="#191a23" strokeWidth="1.5" strokeLinecap="round" />
       </svg>
    );
 };
@@ -332,7 +225,7 @@ export const status: Status[] = [
    { id: 'paused', name: 'Paused', color: '#0ea5e9', icon: PausedIcon },
    { id: 'to-do', name: 'Todo', color: '#f97316', icon: ToDoIcon },
    { id: 'backlog', name: 'Backlog', color: '#ec4899', icon: BacklogIcon },
-   { id: 'completed', name: 'Completed', color: '#8b5cf6', icon: CompletedIcon },
+   { id: 'completed', name: 'Done', color: '#5e69d1', icon: CompletedIcon },
 ];
 
 export const archivedStatus: Status = {
