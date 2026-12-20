@@ -64,7 +64,6 @@ export default defineSchema({
       listPosition: v.optional(v.number()),
       boardPosition: v.optional(v.number()),
       position: v.optional(v.number()),
-      updateCadenceDays: v.optional(v.union(v.number(), v.null())),
       deletedAt: v.optional(v.number()),
       createdAt: v.number(),
       updatedAt: v.number(),
