@@ -14,8 +14,28 @@ Triangle includes a remote MCP server at `https://triangle.tailf8b14c.ts.net/mcp
 - Issue collaboration: add comments and typed triage notes, detect activity after a triage
   note, and link research or prototype artifacts.
 - Blocking relations: add and remove strict blockers.
-- Labels and issue statuses: create, update, and delete.
-- Projects and areas: list, fetch, create, update, delete areas, and publish updates.
+- Issues: delete permanently (archive stays the reversible default).
+- Labels and issue statuses: create, update, delete, and reorder statuses.
+- Projects: list, fetch, create, update every field, delete, publish and edit updates
+  (`@area-name` in the body becomes an area mention), and create, edit, delete, and reorder
+  areas.
+- Project options: create, edit, delete, and reorder statuses, priorities, and attentions,
+  including each attention's update cadence.
+- Experiments: list, create, edit, change status, and promote to an issue.
+- Issue automations: list, create, edit, enable, disable, and delete.
+- Views: read and change the display and filter preferences of issues and projects, pinned
+  projects, and the sidebar. Saved views no longer exist; these preferences are the views.
+- Profile: update the name, avatar, email, and presence.
+
+Uploading issue attachments stays UI-only: it needs a file upload, which MCP clients cannot send.
+
+## Project health
+
+Projects report the health of their last assessment, either an update or a direct change.
+Each attention defines how often it expects one (`updateCadenceDays`: «En foco» 7, «A su ritmo»
+14, «A la espera» none). When an assessment outlives one cadence, the project shows at risk;
+after two, off track. Project tools return that effective `health` with `declaredHealth`,
+`daysSinceHealthAssessment`, and `healthIsStale`; publishing an update restarts the clock.
 
 The server intentionally omits teams and initiatives. Triangle is single-user, but it exposes the current personal assignee (`me`) for claiming and assigning work.
 

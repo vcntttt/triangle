@@ -4,6 +4,9 @@ import { ConvexHttpClient } from 'convex/browser';
 import { z } from 'zod';
 
 import { api } from '../convex/_generated/api';
+import type { Id } from '../convex/_generated/dataModel';
+import { normalizeInlineToken } from '../lib/issue-inline-tokens';
+import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
 import { createExecutionPath } from './execution-path';
 
 function result(value: unknown) {
@@ -27,6 +30,148 @@ async function run<T>(operation: () => Promise<T>) {
       return toolError(error);
    }
 }
+
+interface HealthBearingProject {
+   health: ProjectHealthId;
+   healthSetAt: string | null;
+   attention: string;
+   latestUpdate: { createdAt: string } | null;
+}
+
+// Agents see the same health as the UI: the declared value, decayed by the attention's cadence.
+function withEffectiveHealth<P extends HealthBearingProject>(
+   project: P,
+   attentionOptions: Array<{ id: string; updateCadenceDays?: number | null }>
+) {
+   const effective = getEffectiveProjectHealth({
+      declared: project.health,
+      assessedAt: project.healthSetAt ?? project.latestUpdate?.createdAt ?? null,
+      cadenceDays: attentionOptions.find((option) => option.id === project.attention)
+         ?.updateCadenceDays,
+   });
+   return {
+      ...project,
+      health: effective.health,
+      declaredHealth: effective.declared,
+      daysSinceHealthAssessment: effective.daysSinceAssessment,
+      healthIsStale: effective.isStale,
+   };
+}
+
+// Finds @area tokens the way the update composer writes them, so agent-written updates link areas.
+function findAreaMentions(body: string, areas: Array<{ id: string; name: string }>) {
+   return areas.flatMap((area) => {
+      const token = `@${normalizeInlineToken(area.name)}`;
+      const mentions: Array<{ areaId: string; start: number; end: number }> = [];
+      for (let start = body.indexOf(token); start !== -1; start = body.indexOf(token, start + 1)) {
+         const end = start + token.length;
+         if (!/[a-z0-9-]/.test(body[end] ?? '')) mentions.push({ areaId: area.id, start, end });
+      }
+      return mentions;
+   });
+}
+
+const healthSchema = z.enum(['no-update', 'off-track', 'on-track', 'at-risk']);
+const optionKindSchema = z.enum(['status', 'priority', 'attention']);
+const cadenceSchema = z
+   .number()
+   .int()
+   .min(1)
+   .max(365)
+   .nullable()
+   .describe(
+      'Attention only: days between expected project updates. After one missed period health shows at-risk, after two off-track. null disables decay.'
+   );
+const experimentStatusSchema = z.enum([
+   'idea',
+   'ready',
+   'running',
+   'review',
+   'completed',
+   'discarded',
+]);
+
+const issueViewPatchSchema = z
+   .object({
+      viewType: z.enum(['list', 'grid', 'graph']),
+      listMode: z.enum(['hierarchy', 'flat']),
+      objectiveIssueIds: z.array(z.string()),
+      showEmptyStatuses: z.boolean(),
+      hideCompletedIssues: z.boolean(),
+      groupBy: z.enum(['status', 'priority', 'project', 'assignee', 'none']),
+      orderBy: z.enum(['priority', 'created', 'title']),
+      orderDirection: z.enum(['ascending', 'descending']),
+      showSubissues: z.boolean(),
+      showEmptyGroups: z.boolean(),
+      visibleProperties: z
+         .object({
+            identifier: z.boolean(),
+            labels: z.boolean(),
+            project: z.boolean(),
+            area: z.boolean(),
+            dependencies: z.boolean(),
+            assignee: z.boolean(),
+            createdAt: z.boolean(),
+         })
+         .partial(),
+   })
+   .partial();
+
+const issueFiltersPatchSchema = z
+   .object({
+      status: z.array(z.string()),
+      assignee: z.array(z.string()),
+      priority: z.array(z.string()),
+      labels: z.array(z.string()),
+      project: z.array(z.string()),
+      area: z.array(z.string()),
+   })
+   .partial();
+
+const projectViewPatchSchema = z
+   .object({
+      viewType: z.enum(['list', 'board']),
+      groupBy: z.enum(['status', 'priority', 'attention', 'health']),
+      showEmptyGroups: z.boolean(),
+      visibleProperties: z
+         .object({
+            health: z.boolean(),
+            priority: z.boolean(),
+            lead: z.boolean(),
+            targetDate: z.boolean(),
+            status: z.boolean(),
+            attention: z.boolean(),
+         })
+         .partial(),
+   })
+   .partial();
+
+const projectFiltersPatchSchema = z
+   .object({
+      health: z.array(healthSchema),
+      priority: z.array(z.string()),
+      sort: z.enum([
+         'title-asc',
+         'title-desc',
+         'date-asc',
+         'date-desc',
+         'status-asc',
+         'status-desc',
+         'priority-asc',
+         'priority-desc',
+      ]),
+   })
+   .partial();
+
+const sidebarPatchSchema = z
+   .object({
+      itemOrder: z.array(z.string()),
+      hiddenItems: z.array(z.string()),
+      collapsedSections: z.array(z.string()),
+      showBadges: z.boolean(),
+      projectOrder: z.array(z.string()),
+   })
+   .partial();
 
 export function createTriangleMcpServer(
    convexUrl = process.env.CONVEX_SELF_HOSTED_URL ?? process.env.VITE_CONVEX_URL
@@ -52,7 +197,7 @@ export function createTriangleMcpServer(
       {
          title: 'Triangle workspace',
          description:
-            'Return issue statuses, project statuses and priorities, projects, labels, and recent project updates. Use this before creating or changing records when you need valid option IDs. To examine or execute issues, use triangle_get_execution_path instead.',
+            'Return issue statuses, project statuses, priorities and attentions (with their update cadence), projects with their effective health, labels, areas, and recent project updates. Use this before creating or changing records when you need valid option IDs. To examine or execute issues, use triangle_get_execution_path instead.',
          annotations: { readOnlyHint: true },
       },
       () =>
@@ -76,7 +221,10 @@ export function createTriangleMcpServer(
                issueStatuses,
                projectStatuses: projects.statusOptions,
                projectPriorities: projects.priorityOptions,
-               projects: projects.projects,
+               projectAttentions: projects.attentionOptions,
+               projects: projects.projects.map((project) =>
+                  withEffectiveHealth(project, projects.attentionOptions)
+               ),
                labels,
                areas,
                recentProjectUpdates: updates.updates,
@@ -318,10 +466,19 @@ export function createTriangleMcpServer(
       {
          title: 'List Triangle projects',
          description:
-            'List projects with their latest update and valid project status and priority options.',
+            'List projects with their latest update, effective health (declared health decayed by the attention cadence; see declaredHealth and healthIsStale), and valid status, priority, and attention options.',
          annotations: { readOnlyHint: true },
       },
-      () => run(() => convex.query(api.projects.page, {}))
+      () =>
+         run(async () => {
+            const page = await convex.query(api.projects.page, {});
+            return {
+               ...page,
+               projects: page.projects.map((project) =>
+                  withEffectiveHealth(project, page.attentionOptions)
+               ),
+            };
+         })
    );
 
    server.registerTool(
@@ -333,7 +490,16 @@ export function createTriangleMcpServer(
          inputSchema: { projectSlug: z.string().min(1) },
          annotations: { readOnlyHint: true },
       },
-      ({ projectSlug }) => run(() => convex.query(api.projects.detail, { projectSlug }))
+      ({ projectSlug }) =>
+         run(async () => {
+            const detail = await convex.query(api.projects.detail, { projectSlug });
+            return {
+               ...detail,
+               project: detail.project
+                  ? withEffectiveHealth(detail.project, detail.attentionOptions)
+                  : null,
+            };
+         })
    );
 
    server.registerTool(
@@ -346,8 +512,13 @@ export function createTriangleMcpServer(
             name: z.string().min(1),
             status: z.string().min(1),
             priority: z.string().optional(),
+            attention: z.string().optional(),
+            health: healthSchema.optional(),
             key: z.string().optional(),
+            subtitle: z.string().optional(),
             description: z.string().optional(),
+            source: z.enum(['internal', 'external']).optional(),
+            externalUrl: z.string().url().optional(),
             iconType: z.string().optional(),
             iconValue: z.string().optional(),
          },
@@ -360,63 +531,66 @@ export function createTriangleMcpServer(
       {
          title: 'Update a Triangle project',
          description:
-            'Update a project status, priority, target date, or its details. Passing null clears its description or target date.',
+            'Update any project field. Setting health directly (without a written update) resets its decay clock. Passing null clears description, subtitle, external URL, or target date.',
          inputSchema: {
             projectId: z.string().min(1),
             status: z.string().min(1).optional(),
             priority: z.string().min(1).optional(),
+            attention: z.string().min(1).optional(),
+            health: healthSchema.optional(),
             name: z.string().min(1).optional(),
             key: z.string().optional(),
+            subtitle: z.string().nullable().optional(),
             description: z.string().nullable().optional(),
+            source: z.enum(['internal', 'external']).optional(),
+            externalUrl: z.string().url().nullable().optional(),
             iconType: z.string().optional(),
             iconValue: z.string().optional(),
             targetDate: z.string().datetime().nullable().optional(),
          },
       },
-      async ({
-         projectId,
-         status,
-         priority,
-         name,
-         key,
-         description,
-         iconType,
-         iconValue,
-         targetDate,
-      }) =>
+      ({ projectId, status, priority, attention, health, ...details }) =>
          run(async () => {
-            const statusOrPriorityChanged = status !== undefined || priority !== undefined;
-            const detailsChanged =
-               name !== undefined ||
-               key !== undefined ||
-               description !== undefined ||
-               iconType !== undefined ||
-               iconValue !== undefined ||
-               targetDate !== undefined;
+            const optionsChanged = [status, priority, attention, health].some(
+               (value) => value !== undefined
+            );
+            const detailsChanged = Object.values(details).some((value) => value !== undefined);
 
-            if (!statusOrPriorityChanged && !detailsChanged) {
+            if (!optionsChanged && !detailsChanged) {
                throw new Error('Provide at least one project field to update.');
             }
 
             if (detailsChanged) {
-               await convex.mutation(api.projects.updateFields, {
+               await convex.mutation(api.projects.updateFields, { projectId, ...details });
+            }
+            if (optionsChanged) {
+               await convex.mutation(api.projects.update, {
                   projectId,
-                  name,
-                  key,
-                  description,
-                  iconType,
-                  iconValue,
-                  targetDate,
+                  status,
+                  priority,
+                  attention,
+                  health,
                });
             }
 
-            if (statusOrPriorityChanged) {
-               return convex.mutation(api.projects.update, { projectId, status, priority });
-            }
-
-            const project = await convex.query(api.projects.bySlug, { projectSlug: projectId });
-            return project.project;
+            const page = await convex.query(api.projects.bySlug, { projectSlug: projectId });
+            return page.project ? withEffectiveHealth(page.project, page.attentionOptions) : null;
          })
+   );
+
+   server.registerTool(
+      'triangle_delete_project',
+      {
+         title: 'Delete a Triangle project',
+         description:
+            'Permanently delete a project with its updates and areas. mode "unlink" keeps its issues without a project; "withIssues" deletes them too. Confirm with the user first.',
+         inputSchema: {
+            projectId: z.string().min(1),
+            mode: z.enum(['unlink', 'withIssues']),
+         },
+         annotations: { destructiveHint: true },
+      },
+      (input) => run(() => convex.mutation(api.projects.deleteProject, input))
    );
 
    server.registerTool(
@@ -424,14 +598,46 @@ export function createTriangleMcpServer(
       {
          title: 'Create a Triangle project update',
          description:
-            'Publish a dated project update with a health value: no-update, off-track, on-track, or at-risk.',
+            'Publish a dated project update. It sets the project health (and optionally its attention) and restarts the health decay clock. Write @area-name to mention a project area.',
          inputSchema: {
             projectId: z.string().min(1),
-            health: z.enum(['no-update', 'off-track', 'on-track', 'at-risk']),
+            health: healthSchema,
+            attention: z.string().min(1).optional(),
             body: z.string().min(1),
          },
       },
-      (input) => run(() => convex.mutation(api.projects.createUpdate, input))
+      (input) =>
+         run(async () => {
+            const areas = await convex.query(api.projects.areas, { projectId: input.projectId });
+            return convex.mutation(api.projects.createUpdate, {
+               ...input,
+               areaMentions: findAreaMentions(input.body, areas),
+            });
+         })
+   );
+
+   server.registerTool(
+      'triangle_update_project_update',
+      {
+         title: 'Edit a Triangle project update',
+         description:
+            'Edit an existing project update; its body is replaced in full. Editing the latest update also updates the project health and attention. Write @area-name to mention a project area.',
+         inputSchema: {
+            projectId: z.string().min(1).describe('Project the update belongs to.'),
+            updateId: z.string().min(1),
+            health: healthSchema,
+            attention: z.string().min(1).optional(),
+            body: z.string().min(1),
+         },
+      },
+      ({ projectId, ...input }) =>
+         run(async () => {
+            const areas = await convex.query(api.projects.areas, { projectId });
+            return convex.mutation(api.projects.updateProjectUpdate, {
+               ...input,
+               areaMentions: findAreaMentions(input.body, areas),
+            });
+         })
    );
 
    server.registerTool(
@@ -523,6 +729,344 @@ export function createTriangleMcpServer(
       'triangle_delete_area',
       { title: 'Delete project area', inputSchema: { areaId: z.string() } },
       (input) => run(() => convex.mutation(api.projects.deleteArea, input))
+   );
+
+   const projectOptionApi = {
+      status: {
+         list: api.projects.statusList,
+         create: api.projects.createStatus,
+         update: api.projects.updateStatus,
+         remove: api.projects.deleteStatus,
+         reorder: api.projects.reorderStatuses,
+      },
+      priority: {
+         list: api.projects.priorityList,
+         create: api.projects.createPriority,
+         update: api.projects.updatePriority,
+         remove: api.projects.deletePriority,
+         reorder: api.projects.reorderPriorities,
+      },
+      attention: {
+         list: api.projects.attentionList,
+         create: api.projects.createAttention,
+         update: api.projects.updateAttention,
+         remove: api.projects.deleteAttention,
+         reorder: api.projects.reorderAttentions,
+      },
+   };
+
+   server.registerTool(
+      'triangle_save_project_option',
+      {
+         title: 'Create or edit a project option',
+         description:
+            'Create (omit id) or edit (pass id) a project status, priority, or attention. Attentions also carry updateCadenceDays, which drives automatic health decay. Omitted fields keep their current value when editing.',
+         inputSchema: {
+            kind: optionKindSchema,
+            id: z.string().min(1).optional(),
+            name: z.string().min(1).optional(),
+            color: z.string().min(1).optional(),
+            updateCadenceDays: cadenceSchema.optional(),
+         },
+      },
+      ({ kind, id, name, color, updateCadenceDays }) =>
+         run(async () => {
+            if (updateCadenceDays !== undefined && kind !== 'attention') {
+               throw new Error('updateCadenceDays only applies to attentions.');
+            }
+            const cadence = kind === 'attention' ? { updateCadenceDays } : {};
+            if (!id) {
+               if (!name) throw new Error('name is required to create an option.');
+               return convex.mutation(projectOptionApi[kind].create, {
+                  name,
+                  color: color ?? '#94a3b8',
+                  ...cadence,
+               });
+            }
+            const current = (await convex.query(projectOptionApi[kind].list, {})).find(
+               (option) => option.id === id
+            );
+            if (!current) throw new Error(`No ${kind} option with id "${id}".`);
+            return convex.mutation(projectOptionApi[kind].update, {
+               id,
+               name: name ?? current.name,
+               color: color ?? current.color,
+               ...cadence,
+            });
+         })
+   );
+
+   server.registerTool(
+      'triangle_delete_project_option',
+      {
+         title: 'Delete a project option',
+         description:
+            'Delete a project status, priority, or attention. Options still used by projects (or issues, for priorities) are refused until reassigned.',
+         inputSchema: { kind: optionKindSchema, id: z.string().min(1) },
+         annotations: { destructiveHint: true },
+      },
+      ({ kind, id }) => run(() => convex.mutation(projectOptionApi[kind].remove, { id }))
+   );
+
+   server.registerTool(
+      'triangle_reorder_project_options',
+      {
+         title: 'Reorder project options',
+         description:
+            'Set the order of project statuses, priorities, or attentions in lists (and list groups) or in board columns. Pass every option id in the desired order.',
+         inputSchema: {
+            kind: optionKindSchema,
+            view: z.enum(['list', 'board']),
+            ids: z.array(z.string().min(1)).min(1),
+         },
+      },
+      ({ kind, view, ids }) =>
+         run(() => convex.mutation(projectOptionApi[kind].reorder, { view, ids }))
+   );
+
+   server.registerTool(
+      'triangle_reorder_areas',
+      {
+         title: 'Reorder project areas',
+         inputSchema: { projectId: z.string().min(1), areaIds: z.array(z.string().min(1)) },
+      },
+      (input) => run(() => convex.mutation(api.projects.reorderAreas, input))
+   );
+
+   server.registerTool(
+      'triangle_reorder_issue_statuses',
+      {
+         title: 'Reorder issue statuses',
+         description: 'Pass every issue status id in the desired order.',
+         inputSchema: { ids: z.array(z.string().min(1)).min(1) },
+      },
+      (input) => run(() => convex.mutation(api.issueStatuses.reorder, input))
+   );
+
+   server.registerTool(
+      'triangle_delete_issue',
+      {
+         title: 'Delete a Triangle issue',
+         description:
+            'Permanently delete an issue with its comments, activity, artifacts, attachments, and relations. Prefer triangle_archive_issue unless the user asks to delete.',
+         inputSchema: { issueId: z.string().min(1) },
+         annotations: { destructiveHint: true },
+      },
+      (input) => run(() => convex.mutation(api.issues.remove, input))
+   );
+
+   server.registerTool(
+      'triangle_list_experiments',
+      {
+         title: 'List Triangle experiments',
+         annotations: { readOnlyHint: true },
+      },
+      () => run(() => convex.query(api.experiments.page, {}))
+   );
+
+   server.registerTool(
+      'triangle_save_experiment',
+      {
+         title: 'Create or edit an experiment',
+         description:
+            'Create an experiment (omit experimentId; it starts as idea) or edit its title, description, project, or status. Passing null clears description or project.',
+         inputSchema: {
+            experimentId: z.string().min(1).optional(),
+            title: z.string().min(1).optional(),
+            description: z.string().nullable().optional(),
+            projectId: z.string().nullable().optional(),
+            status: experimentStatusSchema.optional(),
+         },
+      },
+      ({ experimentId, title, description, projectId, status }) =>
+         run(async () => {
+            const project =
+               projectId === undefined ? {} : { projectId: projectId as Id<'projects'> | null };
+            let id = experimentId as Id<'experiments'> | undefined;
+            let experiment;
+            if (!id) {
+               if (!title) throw new Error('title is required to create an experiment.');
+               experiment = await convex.mutation(api.experiments.create, {
+                  title,
+                  description,
+                  ...project,
+               });
+               id = experiment.id;
+            } else if (
+               title !== undefined ||
+               description !== undefined ||
+               projectId !== undefined
+            ) {
+               experiment = await convex.mutation(api.experiments.update, {
+                  experimentId: id,
+                  title,
+                  description,
+                  ...project,
+               });
+            }
+            if (status) {
+               experiment = await convex.mutation(api.experiments.setStatus, {
+                  experimentId: id,
+                  status,
+               });
+            }
+            if (!experiment) throw new Error('Provide at least one experiment field to update.');
+            return experiment;
+         })
+   );
+
+   server.registerTool(
+      'triangle_promote_experiment',
+      {
+         title: 'Promote an experiment to an issue',
+         description:
+            'Create a backlog issue from an experiment and mark the experiment completed. Promoting twice returns the existing link.',
+         inputSchema: {
+            experimentId: z.string().min(1),
+            title: z.string().min(1),
+            description: z.string().nullable(),
+            projectId: z.string().nullable(),
+         },
+      },
+      ({ experimentId, projectId, ...input }) =>
+         run(() =>
+            convex.mutation(api.experiments.promoteToIssue, {
+               ...input,
+               experimentId: experimentId as Id<'experiments'>,
+               projectId: projectId as Id<'projects'> | null,
+            })
+         )
+   );
+
+   server.registerTool(
+      'triangle_list_issue_automations',
+      {
+         title: 'List issue automations',
+         description: 'Rules that run when an issue moves between statuses.',
+         annotations: { readOnlyHint: true },
+      },
+      () => run(() => convex.query(api.issueAutomations.list, {}))
+   );
+
+   server.registerTool(
+      'triangle_save_issue_automation',
+      {
+         title: 'Create or edit an issue automation',
+         description:
+            'Create (omit automationId) or replace an automation: when an issue moves to toStatus (optionally only from fromStatus), run its actions. The only action today is removing a label.',
+         inputSchema: {
+            automationId: z.string().min(1).optional(),
+            name: z.string().min(1),
+            enabled: z.boolean(),
+            fromStatus: z.string().min(1).optional(),
+            toStatus: z.string().min(1),
+            removeLabelIds: z.array(z.string().min(1)),
+         },
+      },
+      ({ automationId, removeLabelIds, ...input }) =>
+         run(() => {
+            const actions = removeLabelIds.map((labelId) => ({
+               type: 'removeLabel' as const,
+               labelId: labelId as Id<'labels'>,
+            }));
+            return automationId
+               ? convex.mutation(api.issueAutomations.update, {
+                    ...input,
+                    automationId: automationId as Id<'issueAutomations'>,
+                    actions,
+                 })
+               : convex.mutation(api.issueAutomations.create, { ...input, actions });
+         })
+   );
+
+   server.registerTool(
+      'triangle_set_issue_automation_enabled',
+      {
+         title: 'Enable or disable an issue automation',
+         inputSchema: { automationId: z.string().min(1), enabled: z.boolean() },
+      },
+      ({ automationId, enabled }) =>
+         run(() =>
+            convex.mutation(api.issueAutomations.setEnabled, {
+               automationId: automationId as Id<'issueAutomations'>,
+               enabled,
+            })
+         )
+   );
+
+   server.registerTool(
+      'triangle_delete_issue_automation',
+      {
+         title: 'Delete an issue automation',
+         inputSchema: { automationId: z.string().min(1) },
+         annotations: { destructiveHint: true },
+      },
+      ({ automationId }) =>
+         run(() =>
+            convex.mutation(api.issueAutomations.remove, {
+               automationId: automationId as Id<'issueAutomations'>,
+            })
+         )
+   );
+
+   server.registerTool(
+      'triangle_get_preferences',
+      {
+         title: 'Get Triangle view preferences',
+         description:
+            "Return the user's display and filter settings for issues and projects, pinned projects, and sidebar layout.",
+         annotations: { readOnlyHint: true },
+      },
+      () => run(() => convex.query(api.viewer.preferences, {}))
+   );
+
+   server.registerTool(
+      'triangle_update_preferences',
+      {
+         title: 'Configure Triangle views',
+         description:
+            "Change how the user's views look: issue and project display (view type, grouping, ordering, visible properties, empty groups), their filters, pinned projects, and the sidebar. Only the fields passed change; arrays replace the stored list. The UI updates live.",
+         inputSchema: {
+            issueView: issueViewPatchSchema.optional(),
+            issueFilters: issueFiltersPatchSchema.optional(),
+            projectView: projectViewPatchSchema.optional(),
+            projectFilters: projectFiltersPatchSchema.optional(),
+            pinnedProjectIds: z.array(z.string()).optional(),
+            sidebar: sidebarPatchSchema.optional(),
+            sidebarOpen: z.boolean().optional(),
+         },
+      },
+      ({ pinnedProjectIds, sidebar, ...input }) =>
+         run(() =>
+            convex.mutation(api.viewer.updatePreferences, {
+               ...input,
+               ...(pinnedProjectIds
+                  ? { pinnedProjectIds: pinnedProjectIds as Id<'projects'>[] }
+                  : {}),
+               ...(sidebar
+                  ? {
+                       sidebar: {
+                          ...sidebar,
+                          projectOrder: sidebar.projectOrder as Id<'projects'>[] | undefined,
+                       },
+                    }
+                  : {}),
+            })
+         )
+   );
+
+   server.registerTool(
+      'triangle_update_profile',
+      {
+         title: 'Update the Triangle profile',
+         inputSchema: {
+            name: z.string().min(1).optional(),
+            avatarUrl: z.string().url().optional(),
+            email: z.string().email().optional(),
+            status: z.enum(['online', 'offline', 'away']).optional(),
+         },
+      },
+      (input) => run(() => convex.mutation(api.viewer.updateProfile, input))
    );
 
    return server;
