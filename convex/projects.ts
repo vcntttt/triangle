@@ -184,8 +184,8 @@ async function serializeProject(
       name: project.name,
       slug: project.slug,
       key: project.key,
-      subtitle: toNullable(project.subtitle),
-      description: toNullable(project.description),
+      subtitle: null,
+      description: null,
       source: toProjectSource(project.source),
       externalUrl: toNullable(project.externalUrl),
       iconType: project.iconType,
@@ -254,8 +254,8 @@ function serializeProjectForIssue(project: Doc<'projects'>) {
       iconType: project.iconType,
       iconValue: project.iconValue,
       status: project.status,
-      subtitle: toNullable(project.subtitle),
-      description: toNullable(project.description),
+      subtitle: null,
+      description: null,
       source: toProjectSource(project.source),
       externalUrl: toNullable(project.externalUrl),
       targetDate: project.targetDate ? nowIso(project.targetDate) : null,
@@ -276,7 +276,7 @@ function serializeIssueBase(
       id: issue._id,
       identifier: issue.identifier,
       title: issue.title,
-      description: toNullable(issue.description),
+      description: null,
       status: issue.status,
       priority: issue.priority,
       environment: issue.environment ?? defaultIssueEnvironment,
@@ -305,13 +305,12 @@ function serializeIssueBase(
 }
 
 async function listProjectIssues(ctx: QueryCtx, projectId: Id<'projects'>) {
-   const [issues, allIssues, projects, labels, areas, relations] = await Promise.all([
+   const [issues, project, labels, areas, relations] = await Promise.all([
       ctx.db
          .query('issues')
          .withIndex('by_project', (q) => q.eq('projectId', projectId))
          .collect(),
-      ctx.db.query('issues').collect(),
-      ctx.db.query('projects').collect(),
+      ctx.db.get(projectId),
       ctx.db.query('labels').collect(),
       ctx.db
          .query('projectAreas')
@@ -319,8 +318,12 @@ async function listProjectIssues(ctx: QueryCtx, projectId: Id<'projects'>) {
          .collect(),
       ctx.db.query('issueRelations').collect(),
    ]);
-   const issueLookup = new Map(allIssues.map((issue) => [issue._id, issue]));
-   const projectLookup = new Map(projects.map((project) => [project._id, project]));
+   const issueLookup = new Map<Id<'issues'>, Doc<'issues'>>(
+      issues.map((issue) => [issue._id, issue])
+   );
+   const projectLookup = new Map<Id<'projects'>, Doc<'projects'>>(
+      project ? [[project._id, project]] : []
+   );
    const labelLookup = new Map(labels.map((label) => [label._id, label]));
    const areaLookup = new Map(areas.map((area) => [area._id, area]));
    const issuesMap = new Map<
@@ -352,6 +355,22 @@ async function listProjectIssues(ctx: QueryCtx, projectId: Id<'projects'>) {
          blockedBy: [],
          blocks: [],
       });
+   }
+
+   const missingRelationIds = new Set<Id<'issues'>>();
+   for (const relation of relations) {
+      if (issuesMap.has(relation.blockedIssueId) && !issueLookup.has(relation.blockerIssueId)) {
+         missingRelationIds.add(relation.blockerIssueId);
+      }
+      if (issuesMap.has(relation.blockerIssueId) && !issueLookup.has(relation.blockedIssueId)) {
+         missingRelationIds.add(relation.blockedIssueId);
+      }
+   }
+   if (missingRelationIds.size > 0) {
+      const extraIssues = await Promise.all(Array.from(missingRelationIds, (id) => ctx.db.get(id)));
+      for (const extra of extraIssues) {
+         if (extra) issueLookup.set(extra._id, extra);
+      }
    }
 
    for (const relation of relations) {

@@ -50,7 +50,7 @@ async function recordIssueActivity(
    });
 }
 
-function serializeProject(project: Doc<'projects'>) {
+function serializeProject(project: Doc<'projects'>, includeDetails = true) {
    return {
       id: project._id,
       name: project.name,
@@ -59,8 +59,8 @@ function serializeProject(project: Doc<'projects'>) {
       iconType: project.iconType,
       iconValue: project.iconValue,
       status: project.status,
-      subtitle: toNullable(project.subtitle),
-      description: toNullable(project.description),
+      subtitle: includeDetails ? toNullable(project.subtitle) : null,
+      description: includeDetails ? toNullable(project.description) : null,
       createdAt: nowIso(project.createdAt),
       updatedAt: nowIso(project.updatedAt),
    };
@@ -114,7 +114,17 @@ async function findProjectAreaById(
    return area;
 }
 
-async function listIssues(ctx: QueryCtx | MutationCtx, projectId?: Id<'projects'>) {
+interface ListIssuesOptions {
+   includeDescription?: boolean;
+   includeProjectDescription?: boolean;
+}
+
+async function listIssues(
+   ctx: QueryCtx | MutationCtx,
+   projectId?: Id<'projects'>,
+   options: ListIssuesOptions = {}
+) {
+   const { includeDescription = true, includeProjectDescription = true } = options;
    const [issues, projects, labels, areas, relations] = await Promise.all([
       projectId
          ? ctx.db
@@ -122,20 +132,25 @@ async function listIssues(ctx: QueryCtx | MutationCtx, projectId?: Id<'projects'
               .withIndex('by_project', (q) => q.eq('projectId', projectId))
               .collect()
          : ctx.db.query('issues').withIndex('by_rank').collect(),
-      ctx.db.query('projects').collect(),
+      projectId
+         ? ctx.db.get(projectId).then((project) => (project ? [project] : []))
+         : ctx.db.query('projects').collect(),
       ctx.db.query('labels').collect(),
-      ctx.db.query('projectAreas').collect(),
+      projectId
+         ? ctx.db
+              .query('projectAreas')
+              .withIndex('by_project', (q) => q.eq('projectId', projectId))
+              .collect()
+         : ctx.db.query('projectAreas').collect(),
       ctx.db.query('issueRelations').collect(),
    ]);
 
    const projectLookup = new Map(projects.map((project) => [project._id, project]));
    const labelLookup = new Map(labels.map((label) => [label._id, label]));
    const areaLookup = new Map(areas.map((area) => [area._id, area]));
-   const relationIssueLookup = projectId
-      ? new Map(
-           (await ctx.db.query('issues').collect()).map((issue) => [issue._id, issue] as const)
-        )
-      : new Map(issues.map((issue) => [issue._id, issue] as const));
+   const relationIssueLookup = new Map<Id<'issues'>, Doc<'issues'>>(
+      issues.map((issue) => [issue._id, issue] as const)
+   );
    const issuesMap = new Map<
       Id<'issues'>,
       ReturnType<typeof serializeIssueBase> & {
@@ -159,12 +174,46 @@ async function listIssues(ctx: QueryCtx | MutationCtx, projectId?: Id<'projects'
       return rankCompare === 0 ? left.createdAt - right.createdAt : rankCompare;
    })) {
       issuesMap.set(issue._id, {
-         ...serializeIssueBase(issue, projectLookup.get(issue.projectId!), labelLookup, areaLookup),
+         ...serializeIssueBase(
+            issue,
+            projectLookup.get(issue.projectId!),
+            labelLookup,
+            areaLookup,
+            includeDescription,
+            includeProjectDescription
+         ),
          parentIssue: null,
          subissues: [],
          blockedBy: [],
          blocks: [],
       });
+   }
+
+   // En consultas filtradas por proyecto, carga solo los issues externos referenciados por relaciones.
+   if (projectId) {
+      const missingRelationIds = new Set<Id<'issues'>>();
+      for (const relation of relations) {
+         if (
+            issuesMap.has(relation.blockedIssueId) &&
+            !relationIssueLookup.has(relation.blockerIssueId)
+         ) {
+            missingRelationIds.add(relation.blockerIssueId);
+         }
+         if (
+            issuesMap.has(relation.blockerIssueId) &&
+            !relationIssueLookup.has(relation.blockedIssueId)
+         ) {
+            missingRelationIds.add(relation.blockedIssueId);
+         }
+      }
+      if (missingRelationIds.size > 0) {
+         const extraIssues = await Promise.all(
+            Array.from(missingRelationIds, (id) => ctx.db.get(id))
+         );
+         for (const extra of extraIssues) {
+            if (extra) relationIssueLookup.set(extra._id, extra);
+         }
+      }
    }
 
    for (const relation of relations) {
@@ -290,7 +339,9 @@ function serializeIssueBase(
    issue: Doc<'issues'>,
    project: Doc<'projects'> | undefined,
    labelLookup: Map<Id<'labels'>, Doc<'labels'>>,
-   areaLookup: Map<Id<'projectAreas'>, Doc<'projectAreas'>>
+   areaLookup: Map<Id<'projectAreas'>, Doc<'projectAreas'>>,
+   includeDescription = true,
+   includeProjectDescription = true
 ) {
    const area = issue.areaId ? areaLookup.get(issue.areaId) : undefined;
 
@@ -298,7 +349,7 @@ function serializeIssueBase(
       id: issue._id,
       identifier: issue.identifier,
       title: issue.title,
-      description: toNullable(issue.description),
+      description: includeDescription ? toNullable(issue.description) : null,
       status: issue.status,
       priority: issue.priority,
       environment: issue.environment ?? defaultIssueEnvironment,
@@ -311,7 +362,7 @@ function serializeIssueBase(
       createdAt: nowIso(issue.createdAt),
       updatedAt: nowIso(issue.updatedAt),
       parentIssueId: toNullable(issue.parentIssueId),
-      project: project ? serializeProject(project) : null,
+      project: project ? serializeProject(project, includeProjectDescription) : null,
       area: area ? serializeProjectArea(area) : null,
       labels: issue.labelIds.flatMap((labelId) => {
          const label = labelLookup.get(labelId);
@@ -325,6 +376,104 @@ function serializeIssueBase(
               ]
             : [];
       }),
+   };
+}
+
+// Consulta puntual indexada por identificador para evitar escanear todos los issues en detalle.
+async function getIssueByIdentifier(ctx: QueryCtx | MutationCtx, issueIdentifier: string) {
+   const issue = await ctx.db
+      .query('issues')
+      .withIndex('by_identifier', (q) => q.eq('identifier', issueIdentifier))
+      .unique();
+   if (!issue) return null;
+
+   const [project, area, parentDoc, labelDocs, subissueDocs, blockedByRelations, blocksRelations] =
+      await Promise.all([
+         issue.projectId ? ctx.db.get(issue.projectId) : Promise.resolve(null),
+         issue.areaId ? ctx.db.get(issue.areaId) : Promise.resolve(null),
+         issue.parentIssueId ? ctx.db.get(issue.parentIssueId) : Promise.resolve(null),
+         Promise.all(issue.labelIds.map((labelId) => ctx.db.get(labelId))),
+         ctx.db
+            .query('issues')
+            .withIndex('by_parent_issue', (q) => q.eq('parentIssueId', issue._id))
+            .collect(),
+         ctx.db
+            .query('issueRelations')
+            .withIndex('by_blocked', (q) => q.eq('blockedIssueId', issue._id))
+            .collect(),
+         ctx.db
+            .query('issueRelations')
+            .withIndex('by_blocker', (q) => q.eq('blockerIssueId', issue._id))
+            .collect(),
+      ]);
+
+   const [blockerDocs, blockedDocs] = await Promise.all([
+      Promise.all(blockedByRelations.map((relation) => ctx.db.get(relation.blockerIssueId))),
+      Promise.all(blocksRelations.map((relation) => ctx.db.get(relation.blockedIssueId))),
+   ]);
+
+   const labelLookup = new Map<Id<'labels'>, Doc<'labels'>>();
+   for (const label of labelDocs) {
+      if (label) labelLookup.set(label._id, label);
+   }
+   const areaLookup = new Map<Id<'projectAreas'>, Doc<'projectAreas'>>();
+   if (area) areaLookup.set(area._id, area);
+
+   const base = serializeIssueBase(
+      issue,
+      project ?? undefined,
+      labelLookup,
+      areaLookup,
+      true,
+      true
+   );
+
+   const parentIssue = parentDoc
+      ? {
+           id: parentDoc._id,
+           identifier: parentDoc.identifier,
+           title: parentDoc.title,
+        }
+      : null;
+
+   const subissues = subissueDocs
+      .toSorted((left, right) => right.rank.localeCompare(left.rank))
+      .map((child) => ({
+         id: child._id,
+         identifier: child.identifier,
+         title: child.title,
+         description: toNullable(child.description),
+         status: child.status,
+         priority: child.priority,
+         assigneeId: toNullable(child.assigneeId),
+         rank: child.rank,
+      }));
+
+   const blockedBy = blockerDocs
+      .filter((doc): doc is Doc<'issues'> => doc !== null)
+      .map((doc) => ({
+         id: doc._id,
+         identifier: doc.identifier,
+         title: doc.title,
+         status: doc.status,
+      }));
+
+   const blocks = blockedDocs
+      .filter((doc): doc is Doc<'issues'> => doc !== null)
+      .map((doc) => ({
+         id: doc._id,
+         identifier: doc.identifier,
+         title: doc.title,
+         status: doc.status,
+      }));
+
+   return {
+      ...base,
+      parentIssueId: parentIssue ? base.parentIssueId : null,
+      parentIssue,
+      subissues,
+      blockedBy,
+      blocks,
    };
 }
 
@@ -414,7 +563,10 @@ export const page = query({
    args: { projectId: v.optional(v.union(v.string(), v.null())) },
    handler: async (ctx, { projectId }) => {
       const [issues, statusOptions, priorityOptions] = await Promise.all([
-         listIssues(ctx, projectId ? (projectId as Id<'projects'>) : undefined),
+         listIssues(ctx, projectId ? (projectId as Id<'projects'>) : undefined, {
+            includeDescription: false,
+            includeProjectDescription: false,
+         }),
          listIssueStatusOptions(ctx),
          listOptions(ctx, 'projectPriorities'),
       ]);
@@ -431,17 +583,13 @@ export const page = query({
 
 export const byIdentifier = query({
    args: { issueIdentifier: v.string() },
-   handler: async (ctx, { issueIdentifier }) => {
-      const issues = await listIssues(ctx);
-      return issues.find((issue) => issue.identifier === issueIdentifier) ?? null;
-   },
+   handler: async (ctx, { issueIdentifier }) => getIssueByIdentifier(ctx, issueIdentifier),
 });
 
 export const detail = query({
    args: { issueIdentifier: v.string() },
    handler: async (ctx, { issueIdentifier }) => {
-      const issues = await listIssues(ctx);
-      const issue = issues.find((item) => item.identifier === issueIdentifier) ?? null;
+      const issue = await getIssueByIdentifier(ctx, issueIdentifier);
       if (!issue) return null;
       const issueId = issue.id as Id<'issues'>;
       const [comments, activity, artifacts, attachments] = await Promise.all([
@@ -581,9 +729,10 @@ export const globalSearch = query({
       if (!query) return { issues: [], projects: [] };
 
       const [issues, projects] = await Promise.all([
-         listIssues(ctx),
+         ctx.db.query('issues').collect(),
          ctx.db.query('projects').collect(),
       ]);
+      const projectById = new Map(projects.map((project) => [project._id, project]));
 
       return {
          issues: issues
@@ -593,14 +742,17 @@ export const globalSearch = query({
                   issue.title.toLowerCase().includes(query)
             )
             .slice(0, 12)
-            .map((issue) => ({
-               id: issue.id,
-               identifier: issue.identifier,
-               title: issue.title,
-               project: issue.project
-                  ? { id: issue.project.id, name: issue.project.name, slug: issue.project.slug }
-                  : null,
-            })),
+            .map((issue) => {
+               const project = issue.projectId ? projectById.get(issue.projectId) : undefined;
+               return {
+                  id: issue._id,
+                  identifier: issue.identifier,
+                  title: issue.title,
+                  project: project
+                     ? { id: project._id, name: project.name, slug: project.slug }
+                     : null,
+               };
+            }),
          projects: projects
             .filter(
                (project) =>
@@ -622,7 +774,10 @@ export const myWork = query({
    args: { tab: v.union(v.literal('assigned'), v.literal('activity')) },
    handler: async (ctx, { tab }) => {
       const [issues, statusOptions, priorityOptions] = await Promise.all([
-         listIssues(ctx),
+         listIssues(ctx, undefined, {
+            includeDescription: false,
+            includeProjectDescription: false,
+         }),
          listIssueStatusOptions(ctx),
          listOptions(ctx, 'projectPriorities'),
       ]);
