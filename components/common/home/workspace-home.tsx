@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { SidebarTrigger } from '@/components/ui/sidebar';
-import { IssueContextMenu } from '@/components/common/issues/issue-context-menu';
+import { IssueRowContextMenu } from '@/components/common/issues/issue-context-menu';
 import { IssuesDataProvider } from '@/components/common/issues/issues-data-context';
 import { IssuesPriorityProvider } from '@/components/common/issues/issues-priority-context';
 import { IssuesStatusProvider } from '@/components/common/issues/issues-status-context';
@@ -282,39 +282,36 @@ function HomeFocusIssuesSection({ issues }: { issues: IssueListItem[] }) {
                   const PriorityIcon = priorityInfo?.icon;
 
                   return (
-                     <ContextMenu key={issue.id}>
-                        <ContextMenuTrigger asChild>
-                           <Link
-                              to="/issues/$issueIdentifier"
-                              params={{ issueIdentifier: issue.identifier }}
-                              className="flex h-10 items-center gap-3 rounded-lg px-2 text-sm transition-colors duration-150 hover:bg-popover"
-                           >
-                              <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
-                                 {PriorityIcon ? <PriorityIcon className="size-3.5" /> : null}
-                                 {StatusIcon ? <StatusIcon /> : null}
+                     <IssueRowContextMenu key={issue.id} issueId={issue.id}>
+                        <Link
+                           to="/issues/$issueIdentifier"
+                           params={{ issueIdentifier: issue.identifier }}
+                           className="flex h-10 items-center gap-3 rounded-lg px-2 text-sm transition-colors duration-150 hover:bg-popover"
+                        >
+                           <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                              {PriorityIcon ? <PriorityIcon className="size-3.5" /> : null}
+                              {StatusIcon ? <StatusIcon /> : null}
+                           </span>
+                           <span className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">
+                              {issue.identifier}
+                           </span>
+                           <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                              {issue.title}
+                           </span>
+                           {issue.project ? (
+                              <span className="hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
+                                 <ProjectIconGlyph
+                                    icon={{
+                                       type: issue.project.iconType as 'lucide' | 'emoji',
+                                       value: issue.project.iconValue,
+                                    }}
+                                    className="size-3.5"
+                                 />
+                                 <span className="max-w-32 truncate">{issue.project.name}</span>
                               </span>
-                              <span className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">
-                                 {issue.identifier}
-                              </span>
-                              <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                                 {issue.title}
-                              </span>
-                              {issue.project ? (
-                                 <span className="hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
-                                    <ProjectIconGlyph
-                                       icon={{
-                                          type: issue.project.iconType as 'lucide' | 'emoji',
-                                          value: issue.project.iconValue,
-                                       }}
-                                       className="size-3.5"
-                                    />
-                                    <span className="max-w-32 truncate">{issue.project.name}</span>
-                                 </span>
-                              ) : null}
-                           </Link>
-                        </ContextMenuTrigger>
-                        <IssueContextMenu issueId={issue.id} />
-                     </ContextMenu>
+                           ) : null}
+                        </Link>
+                     </IssueRowContextMenu>
                   );
                })}
             </div>

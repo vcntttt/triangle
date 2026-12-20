@@ -34,41 +34,6 @@ export function ParentIssueSelector({
    const id = useId();
    const listId = `${id}-list`;
    const [open, setOpen] = useState(false);
-   const { getAllIssues, getSubissues } = useIssuesData();
-   const issues = getAllIssues();
-   const value = parent?.id ?? 'no-parent';
-
-   const currentIssueChildren = getSubissues(issueId);
-   const options = useMemo(
-      () =>
-         issues.filter(
-            (issue) =>
-               issue.id !== issueId &&
-               !issue.parentIssueId &&
-               !currentIssueChildren.some((child) => child.id === issue.id)
-         ),
-      [currentIssueChildren, issueId, issues]
-   );
-
-   const handleSelect = (nextParentId: string) => {
-      if (nextParentId === 'no-parent') {
-         onChange(null);
-         setOpen(false);
-         return;
-      }
-
-      const selected = options.find((issue) => issue.id === nextParentId);
-      if (!selected) {
-         return;
-      }
-
-      onChange({
-         id: selected.id,
-         identifier: selected.identifier,
-         title: selected.title,
-      });
-      setOpen(false);
-   };
 
    return (
       <Popover open={open} onOpenChange={setOpen}>
@@ -88,45 +53,97 @@ export function ParentIssueSelector({
                </span>
             </Button>
          </PopoverTrigger>
-         <PopoverContent className="border-input w-[320px] p-0" align="start">
-            <Command>
-               <CommandInput placeholder="Set parent issue..." />
-               <CommandList id={listId}>
-                  <CommandEmpty>No issues available.</CommandEmpty>
-                  <CommandGroup>
-                     <CommandItem
-                        value="no parent remove detach"
-                        onSelect={() => handleSelect('no-parent')}
-                        className="flex items-center justify-between"
-                     >
-                        <div className="flex items-center gap-2">
-                           <Link2Off className="size-4" />
-                           No parent
-                        </div>
-                        {value === 'no-parent' && <CheckIcon size={16} className="ml-auto" />}
-                     </CommandItem>
-                     {options.map((issue) => (
-                        <CommandItem
-                           key={issue.id}
-                           value={`${issue.identifier} ${issue.title}`}
-                           onSelect={() => handleSelect(issue.id)}
-                           className="flex items-center justify-between gap-3"
-                        >
-                           <div className="min-w-0">
-                              <div className="text-xs text-muted-foreground">
-                                 {issue.identifier}
-                              </div>
-                              <div className="truncate">{issue.title}</div>
-                           </div>
-                           {value === issue.id && (
-                              <CheckIcon size={16} className="ml-auto shrink-0" />
-                           )}
-                        </CommandItem>
-                     ))}
-                  </CommandGroup>
-               </CommandList>
-            </Command>
-         </PopoverContent>
+         {open ? (
+            <ParentIssueSelectorContent
+               issueId={issueId}
+               listId={listId}
+               value={parent?.id ?? 'no-parent'}
+               onChange={onChange}
+               onClose={() => setOpen(false)}
+            />
+         ) : null}
       </Popover>
+   );
+}
+
+function ParentIssueSelectorContent({
+   issueId,
+   listId,
+   value,
+   onChange,
+   onClose,
+}: {
+   issueId: string;
+   listId: string;
+   value: string;
+   onChange: (parent: Issue['parent']) => void;
+   onClose: () => void;
+}) {
+   const { getAllIssues, getSubissues } = useIssuesData();
+   const issues = getAllIssues();
+
+   const options = useMemo(() => {
+      const childIds = new Set(getSubissues(issueId).map((child) => child.id));
+      return issues.filter(
+         (issue) => issue.id !== issueId && !issue.parentIssueId && !childIds.has(issue.id)
+      );
+   }, [getSubissues, issueId, issues]);
+
+   const handleSelect = (nextParentId: string) => {
+      if (nextParentId === 'no-parent') {
+         onChange(null);
+         onClose();
+         return;
+      }
+
+      const selected = options.find((issue) => issue.id === nextParentId);
+      if (!selected) {
+         return;
+      }
+
+      onChange({
+         id: selected.id,
+         identifier: selected.identifier,
+         title: selected.title,
+      });
+      onClose();
+   };
+
+   return (
+      <PopoverContent className="border-input w-[320px] p-0" align="start">
+         <Command>
+            <CommandInput placeholder="Set parent issue..." />
+            <CommandList id={listId}>
+               <CommandEmpty>No issues available.</CommandEmpty>
+               <CommandGroup>
+                  <CommandItem
+                     value="no parent remove detach"
+                     onSelect={() => handleSelect('no-parent')}
+                     className="flex items-center justify-between"
+                  >
+                     <div className="flex items-center gap-2">
+                        <Link2Off className="size-4" />
+                        No parent
+                     </div>
+                     {value === 'no-parent' && <CheckIcon size={16} className="ml-auto" />}
+                  </CommandItem>
+                  {options.map((issue) => (
+                     <CommandItem
+                        key={issue.id}
+                        value={`${issue.identifier} ${issue.title}`}
+                        onSelect={() => handleSelect(issue.id)}
+                        className="flex items-center justify-between gap-3"
+                     >
+                        <div className="min-w-0">
+                           <div className="text-xs text-muted-foreground">{issue.identifier}</div>
+                           <div className="truncate">{issue.title}</div>
+                        </div>
+                        {value === issue.id && <CheckIcon size={16} className="ml-auto shrink-0" />}
+                     </CommandItem>
+                  ))}
+               </CommandGroup>
+            </CommandList>
+         </Command>
+      </PopoverContent>
    );
 }

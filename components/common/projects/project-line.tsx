@@ -51,6 +51,7 @@ function ProjectLineContent({
    attentionOptions,
 }: ProjectLineProps) {
    const navigate = useNavigate();
+   const [menuOpen, setMenuOpen] = useState(false);
    const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
    const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
    const { togglePinnedProject, isPinned } = usePinnedProjectsStore();
@@ -85,7 +86,7 @@ function ProjectLineContent({
    };
 
    return (
-      <ContextMenu>
+      <ContextMenu onOpenChange={setMenuOpen}>
          <ContextMenuTrigger asChild>
             <div className="w-full flex items-center py-3 px-6 border-b hover:bg-sidebar/50 border-muted-foreground/5 text-sm">
                <div className="flex-1 min-w-0 flex items-center gap-2">
@@ -176,38 +177,44 @@ function ProjectLineContent({
                )}
             </div>
          </ContextMenuTrigger>
-         <ProjectContextMenu
-            isPinned={isPinned(project.id)}
-            statusId={currentStatus.id}
-            priorityId={currentPriority.id}
-            attentionId={currentAttention.id}
-            statusOptions={statusOptions}
-            priorityOptions={priorityOptions}
-            attentionOptions={attentionOptions}
-            onOpenIssues={handleOpenIssues}
-            onNewUpdate={() => setUpdateDialogOpen(true)}
-            onTogglePin={() => togglePinnedProject(project.id)}
-            onDelete={() => setDeleteDialogOpen(true)}
-            onStatusChange={(statusId) => {
-               void handleStatusChange(statusId);
-            }}
-            onPriorityChange={(priorityId) => {
-               void handlePriorityChange(priorityId);
-            }}
-            onAttentionChange={(attentionId) => {
-               void handleAttentionChange(attentionId);
-            }}
-         />
-         <CreateProjectUpdateDialog
-            project={project}
-            open={updateDialogOpen}
-            onOpenChange={setUpdateDialogOpen}
-         />
-         <DeleteProjectDialog
-            project={project}
-            open={deleteDialogOpen}
-            onOpenChange={setDeleteDialogOpen}
-         />
+         {menuOpen ? (
+            <ProjectContextMenu
+               isPinned={isPinned(project.id)}
+               statusId={currentStatus.id}
+               priorityId={currentPriority.id}
+               attentionId={currentAttention.id}
+               statusOptions={statusOptions}
+               priorityOptions={priorityOptions}
+               attentionOptions={attentionOptions}
+               onOpenIssues={handleOpenIssues}
+               onNewUpdate={() => setUpdateDialogOpen(true)}
+               onTogglePin={() => togglePinnedProject(project.id)}
+               onDelete={() => setDeleteDialogOpen(true)}
+               onStatusChange={(statusId) => {
+                  void handleStatusChange(statusId);
+               }}
+               onPriorityChange={(priorityId) => {
+                  void handlePriorityChange(priorityId);
+               }}
+               onAttentionChange={(attentionId) => {
+                  void handleAttentionChange(attentionId);
+               }}
+            />
+         ) : null}
+         {updateDialogOpen ? (
+            <CreateProjectUpdateDialog
+               project={project}
+               open={updateDialogOpen}
+               onOpenChange={setUpdateDialogOpen}
+            />
+         ) : null}
+         {deleteDialogOpen ? (
+            <DeleteProjectDialog
+               project={project}
+               open={deleteDialogOpen}
+               onOpenChange={setDeleteDialogOpen}
+            />
+         ) : null}
       </ContextMenu>
    );
 }

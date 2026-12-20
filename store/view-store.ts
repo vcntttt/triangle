@@ -1,3 +1,4 @@
+import { useCallback, useMemo } from 'react';
 import { useUpdatePreferences, useViewerPreferences } from '@/src/data/viewer';
 import {
    defaultIssueDisplay,
@@ -20,66 +21,120 @@ export type {
    IssueOrderDirection,
 };
 
+const emptyObjectiveIssueIds: string[] = [];
+
 export function useViewStore() {
    const preferences = useViewerPreferences();
    const updatePreferences = useUpdatePreferences();
-   const issueView = {
-      ...defaultIssueDisplay,
-      ...preferences?.issueView,
-      visibleProperties: {
-         ...defaultIssueDisplay.visibleProperties,
-         ...preferences?.issueView?.visibleProperties,
-      },
-   };
+   const storedIssueView = preferences?.issueView;
+   const storedVisibleProperties = storedIssueView?.visibleProperties;
 
-   return {
-      ...issueView,
-      showEmptyStatuses: preferences?.issueView?.showEmptyStatuses ?? issueView.showEmptyGroups,
-      objectiveIssueIds: preferences?.issueView?.objectiveIssueIds ?? [],
-      setViewType: (viewType: ViewType) => {
-         void updatePreferences({ issueView: { viewType } });
+   // Mantiene referencias estables para que IssuesDisplayContext y memo(IssueLine) no se invaliden en cada render.
+   const visibleProperties = useMemo(
+      () => ({
+         ...defaultIssueDisplay.visibleProperties,
+         ...storedVisibleProperties,
+      }),
+      [storedVisibleProperties]
+   );
+
+   const objectiveIssueIds = storedIssueView?.objectiveIssueIds ?? emptyObjectiveIssueIds;
+   const viewType = storedIssueView?.viewType ?? defaultIssueDisplay.viewType;
+   const listMode = storedIssueView?.listMode ?? defaultIssueDisplay.listMode;
+   const groupBy = storedIssueView?.groupBy ?? defaultIssueDisplay.groupBy;
+   const orderBy = storedIssueView?.orderBy ?? defaultIssueDisplay.orderBy;
+   const orderDirection = storedIssueView?.orderDirection ?? defaultIssueDisplay.orderDirection;
+   const showEmptyGroups = storedIssueView?.showEmptyGroups ?? defaultIssueDisplay.showEmptyGroups;
+   const hideCompletedIssues =
+      storedIssueView?.hideCompletedIssues ?? defaultIssueDisplay.hideCompletedIssues;
+   const showSubissues = storedIssueView?.showSubissues ?? defaultIssueDisplay.showSubissues;
+   const showEmptyStatuses = storedIssueView?.showEmptyStatuses ?? showEmptyGroups;
+
+   const setViewType = useCallback(
+      (nextViewType: ViewType) => {
+         void updatePreferences({ issueView: { viewType: nextViewType } });
       },
-      setListMode: (listMode: IssueListMode) => {
-         void updatePreferences({ issueView: { listMode } });
+      [updatePreferences]
+   );
+   const setListMode = useCallback(
+      (nextListMode: IssueListMode) => {
+         void updatePreferences({ issueView: { listMode: nextListMode } });
       },
-      setGroupBy: (groupBy: IssueGroupBy) => {
-         void updatePreferences({ issueView: { groupBy } });
+      [updatePreferences]
+   );
+   const setGroupBy = useCallback(
+      (nextGroupBy: IssueGroupBy) => {
+         void updatePreferences({ issueView: { groupBy: nextGroupBy } });
       },
-      setOrderBy: (orderBy: IssueOrderBy) => {
-         void updatePreferences({ issueView: { orderBy } });
+      [updatePreferences]
+   );
+   const setOrderBy = useCallback(
+      (nextOrderBy: IssueOrderBy) => {
+         void updatePreferences({ issueView: { orderBy: nextOrderBy } });
       },
-      setOrderDirection: (orderDirection: IssueOrderDirection) => {
-         void updatePreferences({ issueView: { orderDirection } });
+      [updatePreferences]
+   );
+   const setOrderDirection = useCallback(
+      (nextOrderDirection: IssueOrderDirection) => {
+         void updatePreferences({ issueView: { orderDirection: nextOrderDirection } });
       },
-      setObjectiveIssueIds: (objectiveIssueIds: string[]) => {
-         void updatePreferences({ issueView: { objectiveIssueIds } });
+      [updatePreferences]
+   );
+   const setObjectiveIssueIds = useCallback(
+      (nextObjectiveIssueIds: string[]) => {
+         void updatePreferences({ issueView: { objectiveIssueIds: nextObjectiveIssueIds } });
       },
-      setShowEmptyStatuses: (showEmptyStatuses: boolean) => {
+      [updatePreferences]
+   );
+   const setShowEmptyStatuses = useCallback(
+      (nextShowEmptyStatuses: boolean) => {
          void updatePreferences({
-            issueView: { showEmptyStatuses, showEmptyGroups: showEmptyStatuses },
+            issueView: {
+               showEmptyStatuses: nextShowEmptyStatuses,
+               showEmptyGroups: nextShowEmptyStatuses,
+            },
          });
       },
-      setShowEmptyGroups: (showEmptyGroups: boolean) => {
+      [updatePreferences]
+   );
+   const setShowEmptyGroups = useCallback(
+      (nextShowEmptyGroups: boolean) => {
          void updatePreferences({
-            issueView: { showEmptyGroups, showEmptyStatuses: showEmptyGroups },
+            issueView: {
+               showEmptyGroups: nextShowEmptyGroups,
+               showEmptyStatuses: nextShowEmptyGroups,
+            },
          });
       },
-      setHideCompletedIssues: (hideCompletedIssues: boolean) => {
-         void updatePreferences({ issueView: { hideCompletedIssues } });
+      [updatePreferences]
+   );
+   const setHideCompletedIssues = useCallback(
+      (nextHideCompletedIssues: boolean) => {
+         void updatePreferences({ issueView: { hideCompletedIssues: nextHideCompletedIssues } });
       },
-      setShowSubissues: (showSubissues: boolean) => {
-         void updatePreferences({ issueView: { showSubissues } });
+      [updatePreferences]
+   );
+   const setShowSubissues = useCallback(
+      (nextShowSubissues: boolean) => {
+         void updatePreferences({ issueView: { showSubissues: nextShowSubissues } });
       },
-      toggleProperty: (property: IssueDisplayProperty) => {
+      [updatePreferences]
+   );
+   const toggleProperty = useCallback(
+      (property: IssueDisplayProperty) => {
          void updatePreferences({
             issueView: {
                visibleProperties: {
-                  [property]: !issueView.visibleProperties[property],
+                  [property]: !visibleProperties[property],
                },
             },
          });
       },
-      setDisplay: (display: Partial<IssueDisplayConfig>) => {
+      [updatePreferences, visibleProperties]
+   );
+
+   const setDisplay = useCallback(
+      (display: Partial<IssueDisplayConfig>) => {
          void updatePreferences({
             issueView: {
                ...display,
@@ -87,5 +142,32 @@ export function useViewStore() {
             },
          });
       },
+      [updatePreferences]
+   );
+
+   return {
+      viewType,
+      listMode,
+      groupBy,
+      orderBy,
+      orderDirection,
+      showEmptyGroups,
+      hideCompletedIssues,
+      showSubissues,
+      visibleProperties,
+      showEmptyStatuses,
+      objectiveIssueIds,
+      setViewType,
+      setListMode,
+      setGroupBy,
+      setOrderBy,
+      setOrderDirection,
+      setObjectiveIssueIds,
+      setShowEmptyStatuses,
+      setShowEmptyGroups,
+      setHideCompletedIssues,
+      setShowSubissues,
+      toggleProperty,
+      setDisplay,
    };
 }

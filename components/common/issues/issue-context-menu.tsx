@@ -1,5 +1,7 @@
+import { useState, type ReactNode } from 'react';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
 import {
+   ContextMenu,
    ContextMenuContent,
    ContextMenuGroup,
    ContextMenuItem,
@@ -8,6 +10,7 @@ import {
    ContextMenuSub,
    ContextMenuSubContent,
    ContextMenuSubTrigger,
+   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import {
    BarChart3,
@@ -39,6 +42,24 @@ import { useQuery } from '@tanstack/react-query';
 
 interface IssueContextMenuProps {
    issueId?: string;
+}
+
+// Monta el árbol del menú contextual solo al abrirlo para evitar hooks y filtros O(N²) en cada fila.
+export function IssueRowContextMenu({
+   issueId,
+   children,
+}: {
+   issueId: string;
+   children: ReactNode;
+}) {
+   const [open, setOpen] = useState(false);
+
+   return (
+      <ContextMenu onOpenChange={setOpen}>
+         <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+         {open ? <IssueContextMenu issueId={issueId} /> : null}
+      </ContextMenu>
+   );
 }
 
 export function IssueContextMenu({ issueId }: IssueContextMenuProps) {

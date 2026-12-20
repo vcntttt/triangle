@@ -52,7 +52,16 @@ interface CreateProjectUpdateDialogProps {
    update?: ProjectUpdate;
 }
 
-export function CreateProjectUpdateDialog({
+export function CreateProjectUpdateDialog(props: CreateProjectUpdateDialogProps) {
+   // Evita montar hooks, queries y contenido del diálogo en listas o sidebar cuando está cerrado sin trigger.
+   if (!props.trigger && props.open === false) {
+      return null;
+   }
+
+   return <CreateProjectUpdateDialogContent {...props} />;
+}
+
+function CreateProjectUpdateDialogContent({
    project,
    open,
    onOpenChange,

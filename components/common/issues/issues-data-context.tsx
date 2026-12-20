@@ -64,10 +64,38 @@ export function IssuesDataProvider({ issues, children }: { issues: Issue[]; chil
    const commands = useIssueCommands();
 
    const value = useMemo<IssuesDataContextValue>(() => {
-      const getIssueById = (id: string) => issues.find((issue) => issue.id === id);
+      const emptyIssues: Issue[] = [];
+      const issueById = new Map<string, Issue>();
+      const subissuesByParent = new Map<string, Issue[]>();
+      const issuesByStatus = new Map<string, Issue[]>();
+      const issuesByPriority = new Map<string, Issue[]>();
+
+      for (const issue of issues) {
+         issueById.set(issue.id, issue);
+
+         if (issue.parentIssueId) {
+            const siblings = subissuesByParent.get(issue.parentIssueId);
+            if (siblings) siblings.push(issue);
+            else subissuesByParent.set(issue.parentIssueId, [issue]);
+         }
+
+         const statusBucket = issuesByStatus.get(issue.status.id);
+         if (statusBucket) statusBucket.push(issue);
+         else issuesByStatus.set(issue.status.id, [issue]);
+
+         const priorityBucket = issuesByPriority.get(issue.priority.id);
+         if (priorityBucket) priorityBucket.push(issue);
+         else issuesByPriority.set(issue.priority.id, [issue]);
+      }
+
+      for (const [parentId, children] of subissuesByParent) {
+         subissuesByParent.set(parentId, sortByRankDesc(children));
+      }
+
+      const getIssueById = (id: string) => issueById.get(id);
       const getAllIssues = () => issues;
       const getSubissues = (parentIssueId: string) =>
-         sortByRankDesc(issues.filter((issue) => issue.parentIssueId === parentIssueId));
+         subissuesByParent.get(parentIssueId) ?? emptyIssues;
 
       const persistIssuePatch = (issueId: string, payload: IssueUpdatePayload) => {
          void commands.updateIssue({ issueId, ...payload }).catch((error) => {
@@ -81,12 +109,9 @@ export function IssuesDataProvider({ issues, children }: { issues: Issue[]; chil
          getIssueById,
          getRootIssues: () => issues.filter((issue) => !issue.parentIssueId),
          getSubissues,
-         getIssueChildrenCount: (issueId: string) =>
-            issues.filter((issue) => issue.parentIssueId === issueId).length,
-         filterByStatus: (statusId: string) =>
-            issues.filter((issue) => issue.status.id === statusId),
-         filterByPriority: (priorityId: string) =>
-            issues.filter((issue) => issue.priority.id === priorityId),
+         getIssueChildrenCount: (issueId: string) => subissuesByParent.get(issueId)?.length ?? 0,
+         filterByStatus: (statusId: string) => issuesByStatus.get(statusId) ?? emptyIssues,
+         filterByPriority: (priorityId: string) => issuesByPriority.get(priorityId) ?? emptyIssues,
          filterByAssignee: (userId: string | null) =>
             userId === null
                ? issues.filter((issue) => issue.assignee === null)

@@ -5,7 +5,7 @@ import { useIssuesData } from '@/components/common/issues/issues-data-context';
 import { useIssueDisplay } from './issues-display-context';
 import { cn } from '@/lib/utils';
 import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
-import { FC, useRef } from 'react';
+import { FC, memo, useMemo, useRef } from 'react';
 import { useDrop } from 'react-dnd';
 import { Button } from '../../ui/button';
 import { IssueDragType, IssueGrid } from './issue-grid';
@@ -13,7 +13,6 @@ import { IssueLine } from './issue-line';
 import { useCreateIssueStore } from '@/store/create-issue-store';
 import { AnimatePresence, LazyMotion, domAnimation } from 'motion/react';
 import * as m from 'motion/react-m';
-import { useMemo } from 'react';
 import { getIssueListRows } from './group-issue-rows';
 import { sortIssuesByConfiguredPriority } from '@/lib/issue-view';
 import type { ProjectOptionLike } from '@/lib/projects-presentation';
@@ -29,14 +28,14 @@ interface GroupIssuesProps {
    onSelectIssue?: (issue: Issue) => void;
    onToggleIssueSelection?: (issue: Issue) => void;
    onToggleParentCollapse?: (issueId: string) => void;
-   onToggleStatusCollapse?: () => void;
+   onToggleStatusCollapse?: (statusId: string) => void;
    allowCreate?: boolean;
    priorities?: ProjectOptionLike[];
 }
 
 const emptyPriorities: ProjectOptionLike[] = [];
 
-export function GroupIssues({
+export const GroupIssues = memo(function GroupIssues({
    status,
    issues,
    count,
@@ -69,7 +68,7 @@ export function GroupIssues({
    return (
       <div
          className={cn(
-            'bg-conainer',
+            'bg-container',
             isViewTypeGrid
                ? cn(
                     'overflow-hidden rounded-md flex-shrink-0 w-[348px] flex flex-col',
@@ -103,7 +102,7 @@ export function GroupIssues({
                            : `Colapsar estado ${status.name}`
                      }
                      title={isCollapsed ? 'Expandir estado' : 'Colapsar estado'}
-                     onClick={onToggleStatusCollapse}
+                     onClick={() => onToggleStatusCollapse?.(status.id)}
                   >
                      {isCollapsed ? (
                         <ChevronRight className="size-3.5" />
@@ -142,7 +141,6 @@ export function GroupIssues({
                   <IssueLine
                      key={issue.id}
                      issue={issue}
-                     layoutId={true}
                      isActive={selectedIssueIdentifier === issue.identifier}
                      isBulkSelected={selectedIssueIds?.has(issue.id) ?? false}
                      nestingLevel={nestingLevel}
@@ -168,7 +166,7 @@ export function GroupIssues({
          ) : null}
       </div>
    );
-}
+});
 
 const IssueGridList: FC<{
    issues: Issue[];

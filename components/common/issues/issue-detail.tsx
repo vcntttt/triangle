@@ -24,7 +24,6 @@ import {
 } from 'lucide-react';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Button } from '@/components/ui/button';
-import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
 import {
    DropdownMenu,
    DropdownMenuContent,
@@ -41,7 +40,7 @@ import { PrioritySelector } from './priority-selector';
 import { StatusSelector } from './status-selector';
 import { AssigneeUser } from './assignee-user';
 import { IssueAttachments } from './issue-attachments';
-import { IssueContextMenu } from './issue-context-menu';
+import { IssueRowContextMenu } from './issue-context-menu';
 import { IssueDueDatePicker } from './issue-due-date';
 import { useIssuesData } from '@/components/common/issues/issues-data-context';
 import { toast } from 'sonner';
@@ -1093,55 +1092,52 @@ export function IssueDetail({
                            const hasSubissueLabels = subissueLabels.length > 0;
 
                            return (
-                              <ContextMenu key={subissue.id}>
-                                 <ContextMenuTrigger asChild>
+                              <IssueRowContextMenu key={subissue.id} issueId={subissue.id}>
+                                 <div
+                                    className={cn(
+                                       'flex gap-2 rounded-lg border border-border/70 bg-card/30 px-2.5 py-2 transition-colors hover:bg-popover',
+                                       hasSubissueDescription ? 'items-start' : 'items-center'
+                                    )}
+                                 >
                                     <div
                                        className={cn(
-                                          'flex gap-2 rounded-lg border border-border/70 bg-card/30 px-2.5 py-2 transition-colors hover:bg-popover',
-                                          hasSubissueDescription ? 'items-start' : 'items-center'
+                                          'flex items-center gap-0.5',
+                                          hasSubissueDescription && 'pt-0.5'
                                        )}
+                                       onMouseDownCapture={(event) => event.stopPropagation()}
                                     >
-                                       <div
-                                          className={cn(
-                                             'flex items-center gap-0.5',
-                                             hasSubissueDescription && 'pt-0.5'
-                                          )}
-                                          onMouseDownCapture={(event) => event.stopPropagation()}
-                                       >
-                                          <PrioritySelector
-                                             priority={subissuePriority}
-                                             issueId={subissue.id}
-                                          />
-                                          <StatusSelector
-                                             status={subissueStatus}
-                                             issueId={subissue.id}
-                                          />
-                                       </div>
-                                       <Link
-                                          to="/issues/$issueIdentifier"
-                                          params={{ issueIdentifier: subissue.identifier }}
-                                          className="min-w-0 flex-1 space-y-1"
-                                       >
-                                          <div className="flex min-w-0 items-center gap-2">
-                                             <div className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-foreground">
-                                                {subissue.title}
-                                             </div>
-                                             {hasSubissueLabels && (
-                                                <div className="ml-auto flex shrink-0 items-center gap-1">
-                                                   <LabelBadge label={subissueLabels} />
-                                                </div>
-                                             )}
-                                          </div>
-                                          {subissueDescription && (
-                                             <p className="line-clamp-2 text-xs text-muted-foreground">
-                                                {subissueDescription}
-                                             </p>
-                                          )}
-                                       </Link>
+                                       <PrioritySelector
+                                          priority={subissuePriority}
+                                          issueId={subissue.id}
+                                       />
+                                       <StatusSelector
+                                          status={subissueStatus}
+                                          issueId={subissue.id}
+                                       />
                                     </div>
-                                 </ContextMenuTrigger>
-                                 <IssueContextMenu issueId={subissue.id} />
-                              </ContextMenu>
+                                    <Link
+                                       to="/issues/$issueIdentifier"
+                                       params={{ issueIdentifier: subissue.identifier }}
+                                       className="min-w-0 flex-1 space-y-1"
+                                    >
+                                       <div className="flex min-w-0 items-center gap-2">
+                                          <div className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-foreground">
+                                             {subissue.title}
+                                          </div>
+                                          {hasSubissueLabels && (
+                                             <div className="ml-auto flex shrink-0 items-center gap-1">
+                                                <LabelBadge label={subissueLabels} />
+                                             </div>
+                                          )}
+                                       </div>
+                                       {subissueDescription && (
+                                          <p className="line-clamp-2 text-xs text-muted-foreground">
+                                             {subissueDescription}
+                                          </p>
+                                       )}
+                                    </Link>
+                                 </div>
+                              </IssueRowContextMenu>
                            );
                         })}
 

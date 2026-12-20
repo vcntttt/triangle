@@ -54,38 +54,7 @@ import {
 type ContextAction = 'status' | 'priority' | 'labels' | 'project';
 
 export function CommandPalette() {
-   const navigate = useNavigate();
-   const location = useRouterState({ select: (state) => state.location });
-   const { openModal } = useCreateIssueStore();
-   const { updateIssue, setIssueStatus } = useIssueCommands();
-   const labels = useLabelOptions();
-   const projects = useProjectOptions();
    const [open, setOpen] = useState(false);
-   const [query, setQuery] = useState('');
-   const [contextAction, setContextAction] = useState<ContextAction | null>(null);
-
-   const currentIssueIdentifier = useMemo(() => {
-      const pathname = location.pathname;
-      if (pathname.startsWith('/issues/') && pathname.split('/')[2]) {
-         return pathname.split('/')[2];
-      }
-
-      const search = location.search as { issue?: string };
-      return search.issue;
-   }, [location.pathname, location.search]);
-   const currentIssueQuery = useQuery({
-      ...issueDetailQuery(currentIssueIdentifier ?? ''),
-      enabled: Boolean(currentIssueIdentifier),
-   });
-   const searchQuery = useQuery({
-      ...globalIssueSearchQuery(query),
-      enabled: open && query.trim().length > 0,
-   });
-   const issueOptionsQuery = useQuery({
-      ...issuesPageQuery(),
-      enabled: open,
-   });
-   const currentIssue = currentIssueQuery.data;
 
    useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
@@ -105,14 +74,53 @@ export function CommandPalette() {
       return () => window.removeEventListener('keydown', handleKeyDown);
    }, []);
 
-   useEffect(() => {
-      if (!open) {
-         setQuery('');
-         setContextAction(null);
-      }
-   }, [open]);
+   if (!open) {
+      return null;
+   }
 
-   const close = () => setOpen(false);
+   return <CommandPaletteDialog open={open} onOpenChange={setOpen} />;
+}
+
+function CommandPaletteDialog({
+   open,
+   onOpenChange,
+}: {
+   open: boolean;
+   onOpenChange: (open: boolean) => void;
+}) {
+   const navigate = useNavigate();
+   const location = useRouterState({ select: (state) => state.location });
+   const { openModal } = useCreateIssueStore();
+   const { updateIssue, setIssueStatus } = useIssueCommands();
+   const labels = useLabelOptions();
+   const projects = useProjectOptions();
+   const [query, setQuery] = useState('');
+   const [contextAction, setContextAction] = useState<ContextAction | null>(null);
+
+   const currentIssueIdentifier = useMemo(() => {
+      const pathname = location.pathname;
+      if (pathname.startsWith('/issues/') && pathname.split('/')[2]) {
+         return pathname.split('/')[2];
+      }
+
+      const search = location.search as { issue?: string };
+      return search.issue;
+   }, [location.pathname, location.search]);
+   const currentIssueQuery = useQuery({
+      ...issueDetailQuery(currentIssueIdentifier ?? ''),
+      enabled: open && Boolean(currentIssueIdentifier),
+   });
+   const searchQuery = useQuery({
+      ...globalIssueSearchQuery(query),
+      enabled: open && query.trim().length > 0,
+   });
+   const issueOptionsQuery = useQuery({
+      ...issuesPageQuery(),
+      enabled: open,
+   });
+   const currentIssue = currentIssueQuery.data;
+
+   const close = () => onOpenChange(false);
    const navigateTo = (
       to: '/home' | '/issues' | '/my-work' | '/projects' | '/pulse' | '/experiments' | '/settings'
    ) => {
@@ -153,7 +161,7 @@ export function CommandPalette() {
    return (
       <CommandDialog
          open={open}
-         onOpenChange={setOpen}
+         onOpenChange={onOpenChange}
          title="Command palette"
          description="Navigate and act on your Triangle workspace."
       >

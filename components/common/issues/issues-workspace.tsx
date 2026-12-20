@@ -1,6 +1,8 @@
 'use client';
 
 import {
+   lazy,
+   Suspense,
    useCallback,
    useEffect,
    useLayoutEffect,
@@ -39,8 +41,11 @@ import { getIssueListRows } from './group-issue-rows';
 import { IssueActionCommand, type IssueActionKind } from './issue-action-command';
 import { IssueDetail } from './issue-detail';
 import { IssueInsightsPanel } from './issue-insights-panel';
-import { IssueDependencyGraph } from './issue-dependency-graph';
 import { SearchIssues } from './search-issues';
+
+const IssueDependencyGraph = lazy(() =>
+   import('./issue-dependency-graph').then((module) => ({ default: module.IssueDependencyGraph }))
+);
 import { IssuesStatusProvider, useIssuesStatuses } from './issues-status-context';
 import { IssuesPriorityProvider } from './issues-priority-context';
 import { IssuesDisplayProvider } from './issues-display-context';
@@ -426,29 +431,50 @@ function IssuesWorkspaceContent({
       ]
    );
    const isFiltering = applyIssueFilters && hasActiveFilters();
-   const visibleIssues = issues.filter((issue) => issue.status.id !== archivedStatus.id);
+   const visibleIssues = useMemo(
+      () => issues.filter((issue) => issue.status.id !== archivedStatus.id),
+      [issues]
+   );
    const visibleIssueIds = useMemo(
       () => new Set(visibleIssues.map((issue) => issue.id)),
       [visibleIssues]
    );
-   const storeFilteredIssues = isFiltering
-      ? filterIssues(filters).filter((issue) => visibleIssueIds.has(issue.id))
-      : visibleIssues;
-   const insightsIssues = projectFilterId
-      ? storeFilteredIssues.filter((issue) => issue.project?.id === projectFilterId)
-      : storeFilteredIssues;
-   const filteredIssues = insightsFocus
-      ? insightsIssues.filter((issue) => matchesIssueInsightsFocus(issue, insightsFocus))
-      : insightsIssues;
+   const storeFilteredIssues = useMemo(
+      () =>
+         isFiltering
+            ? filterIssues(filters).filter((issue) => visibleIssueIds.has(issue.id))
+            : visibleIssues,
+      [filterIssues, filters, isFiltering, visibleIssueIds, visibleIssues]
+   );
+   const insightsIssues = useMemo(
+      () =>
+         projectFilterId
+            ? storeFilteredIssues.filter((issue) => issue.project?.id === projectFilterId)
+            : storeFilteredIssues,
+      [projectFilterId, storeFilteredIssues]
+   );
+   const filteredIssues = useMemo(
+      () =>
+         insightsFocus
+            ? insightsIssues.filter((issue) => matchesIssueInsightsFocus(issue, insightsFocus))
+            : insightsIssues,
+      [insightsFocus, insightsIssues]
+   );
    const displayIssues = useMemo(
       () => filterIssuesForDisplay(filteredIssues, activeDisplay),
       [activeDisplay, filteredIssues]
    );
-   const unfilteredIssues = projectFilterId
-      ? visibleIssues.filter((issue) => issue.project?.id === projectFilterId)
-      : visibleIssues;
-   const hiddenByFiltersCount =
-      filterIssuesForDisplay(unfilteredIssues, activeDisplay).length - displayIssues.length;
+   const unfilteredIssues = useMemo(
+      () =>
+         projectFilterId
+            ? visibleIssues.filter((issue) => issue.project?.id === projectFilterId)
+            : visibleIssues,
+      [projectFilterId, visibleIssues]
+   );
+   const hiddenByFiltersCount = useMemo(
+      () => filterIssuesForDisplay(unfilteredIssues, activeDisplay).length - displayIssues.length,
+      [activeDisplay, displayIssues.length, unfilteredIssues]
+   );
    const canClearStoredFilters = applyIssueFilters && hasActiveFilters();
    const clearVisibleFilters =
       insightsFocus || canClearStoredFilters
@@ -588,13 +614,86 @@ function IssuesWorkspaceContent({
       return <div className="h-full w-full bg-container" aria-busy="true" />;
    }
 
+   const workspaceContent = (
+      <div className="h-full w-full">
+         {isDesktopWorkspace ? (
+            <DesktopIssuesWorkspace
+               selectedIssue={selectedIssue}
+               listPanelProps={{
+                  issues: filteredIssues,
+                  showEmptyStatuses,
+                  initialStatuses,
+                  initialPriorities,
+                  display: activeDisplay,
+                  isSearching,
+                  searchIssues: displayIssues,
+                  selectedIssueIdentifier: activeSelectedIssueIdentifier,
+                  selectedIssueIds,
+                  onSelectIssue: handleListSelectIssue,
+                  onToggleIssueSelection: handleListToggleIssueSelection,
+                  onMarkSelectedAsObjectives: markSelectedAsObjectives,
+                  onClearIssueSelection: clearIssueSelection,
+                  collapsedParentIds,
+                  collapsedStatusIds,
+                  onToggleParentCollapse: toggleParentCollapse,
+                  onToggleStatusCollapse: toggleStatusCollapse,
+                  hiddenByFiltersCount,
+                  hiddenSelectedCount,
+                  onClearFilters: clearVisibleFilters,
+               }}
+               onDeleteOrArchive={navigateToAdjacentIssue}
+               onClearSelectedIssue={handleClearSelectedIssue}
+               insightsIssues={insightsIssues}
+               insightsStatuses={initialStatuses}
+               insightsPriorities={initialPriorities}
+               insightsFocus={insightsFocus}
+               onInsightsFocusChange={setInsightsFocus}
+            />
+         ) : selectedIssue ? (
+            <div className="h-full">
+               <IssueDetail
+                  issueId={selectedIssue.id}
+                  initialIssue={selectedIssue}
+                  onDelete={navigateToAdjacentIssue}
+                  onArchive={navigateToAdjacentIssue}
+                  onMobileBack={handleClearSelectedIssue}
+                  mobileBack
+                  onClose={handleClearSelectedIssue}
+               />
+            </div>
+         ) : (
+            <IssuesListPanel
+               issues={filteredIssues}
+               showEmptyStatuses={showEmptyStatuses}
+               initialStatuses={initialStatuses}
+               initialPriorities={initialPriorities}
+               display={activeDisplay}
+               isSearching={isSearching}
+               searchIssues={displayIssues}
+               selectedIssueIdentifier={activeSelectedIssueIdentifier}
+               selectedIssueIds={selectedIssueIds}
+               onSelectIssue={handleListSelectIssue}
+               onToggleIssueSelection={handleListToggleIssueSelection}
+               onMarkSelectedAsObjectives={markSelectedAsObjectives}
+               onClearIssueSelection={clearIssueSelection}
+               collapsedParentIds={collapsedParentIds}
+               collapsedStatusIds={collapsedStatusIds}
+               onToggleParentCollapse={toggleParentCollapse}
+               onToggleStatusCollapse={toggleStatusCollapse}
+               hiddenByFiltersCount={hiddenByFiltersCount}
+               hiddenSelectedCount={hiddenSelectedCount}
+               onClearFilters={clearVisibleFilters}
+            />
+         )}
+      </div>
+   );
+
    return (
       <IssuesDisplayProvider display={activeDisplay}>
          <IssuesStatusProvider statuses={initialStatuses}>
-            <DndProvider backend={HTML5Backend}>
-               <CustomDragLayer />
+            {issueAction !== null ? (
                <IssueActionCommand
-                  open={issueAction !== null}
+                  open
                   action={issueAction}
                   targetIssues={actionTargetIssues}
                   onOpenChange={(open) => {
@@ -603,78 +702,15 @@ function IssuesWorkspaceContent({
                      }
                   }}
                />
-               <div className="h-full w-full">
-                  {isDesktopWorkspace ? (
-                     <DesktopIssuesWorkspace
-                        selectedIssue={selectedIssue}
-                        listPanelProps={{
-                           issues: filteredIssues,
-                           showEmptyStatuses,
-                           initialStatuses,
-                           initialPriorities,
-                           display: activeDisplay,
-                           isSearching,
-                           searchIssues: displayIssues,
-                           selectedIssueIdentifier: activeSelectedIssueIdentifier,
-                           selectedIssueIds,
-                           onSelectIssue: handleListSelectIssue,
-                           onToggleIssueSelection: handleListToggleIssueSelection,
-                           onMarkSelectedAsObjectives: markSelectedAsObjectives,
-                           onClearIssueSelection: clearIssueSelection,
-                           collapsedParentIds,
-                           collapsedStatusIds,
-                           onToggleParentCollapse: toggleParentCollapse,
-                           onToggleStatusCollapse: toggleStatusCollapse,
-                           hiddenByFiltersCount,
-                           hiddenSelectedCount,
-                           onClearFilters: clearVisibleFilters,
-                        }}
-                        onDeleteOrArchive={navigateToAdjacentIssue}
-                        onClearSelectedIssue={handleClearSelectedIssue}
-                        insightsIssues={insightsIssues}
-                        insightsStatuses={initialStatuses}
-                        insightsPriorities={initialPriorities}
-                        insightsFocus={insightsFocus}
-                        onInsightsFocusChange={setInsightsFocus}
-                     />
-                  ) : selectedIssue ? (
-                     <div className="h-full">
-                        <IssueDetail
-                           issueId={selectedIssue.id}
-                           initialIssue={selectedIssue}
-                           onDelete={navigateToAdjacentIssue}
-                           onArchive={navigateToAdjacentIssue}
-                           onMobileBack={handleClearSelectedIssue}
-                           mobileBack
-                           onClose={handleClearSelectedIssue}
-                        />
-                     </div>
-                  ) : (
-                     <IssuesListPanel
-                        issues={filteredIssues}
-                        showEmptyStatuses={showEmptyStatuses}
-                        initialStatuses={initialStatuses}
-                        initialPriorities={initialPriorities}
-                        display={activeDisplay}
-                        isSearching={isSearching}
-                        searchIssues={displayIssues}
-                        selectedIssueIdentifier={activeSelectedIssueIdentifier}
-                        selectedIssueIds={selectedIssueIds}
-                        onSelectIssue={handleListSelectIssue}
-                        onToggleIssueSelection={handleListToggleIssueSelection}
-                        onMarkSelectedAsObjectives={markSelectedAsObjectives}
-                        onClearIssueSelection={clearIssueSelection}
-                        collapsedParentIds={collapsedParentIds}
-                        collapsedStatusIds={collapsedStatusIds}
-                        onToggleParentCollapse={toggleParentCollapse}
-                        onToggleStatusCollapse={toggleStatusCollapse}
-                        hiddenByFiltersCount={hiddenByFiltersCount}
-                        hiddenSelectedCount={hiddenSelectedCount}
-                        onClearFilters={clearVisibleFilters}
-                     />
-                  )}
-               </div>
-            </DndProvider>
+            ) : null}
+            {viewType === 'grid' ? (
+               <DndProvider backend={HTML5Backend}>
+                  <CustomDragLayer />
+                  {workspaceContent}
+               </DndProvider>
+            ) : (
+               workspaceContent
+            )}
          </IssuesStatusProvider>
       </IssuesDisplayProvider>
    );
@@ -1015,11 +1051,13 @@ function IssuesListPanel({
                   />
                </div>
             ) : viewType === 'graph' ? (
-               <IssueDependencyGraph
-                  issues={displayIssues}
-                  selectedIssueIdentifier={selectedIssueIdentifier}
-                  onSelectIssue={onSelectIssue}
-               />
+               <Suspense fallback={<div className="h-full w-full bg-container" aria-busy="true" />}>
+                  <IssueDependencyGraph
+                     issues={displayIssues}
+                     selectedIssueIdentifier={selectedIssueIdentifier}
+                     onSelectIssue={onSelectIssue}
+                  />
+               </Suspense>
             ) : (
                <div className={cn('h-full overflow-auto', isViewTypeGrid && 'overflow-x-auto')}>
                   <div className={cn(isViewTypeGrid && 'flex h-full gap-3 px-2 py-2 min-w-max')}>
@@ -1045,7 +1083,7 @@ function IssuesListPanel({
                               collapsedParentIds={collapsedParentIds}
                               isCollapsed={collapsedStatusIds.has(statusItem.id)}
                               onToggleParentCollapse={onToggleParentCollapse}
-                              onToggleStatusCollapse={() => onToggleStatusCollapse(statusItem.id)}
+                              onToggleStatusCollapse={onToggleStatusCollapse}
                               allowCreate={group.isStatusGroup}
                               priorities={initialPriorities}
                            />

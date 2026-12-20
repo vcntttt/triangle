@@ -40,64 +40,100 @@ function AssigneeAvatar({ user }: { user: User | null }) {
 }
 
 export function AssigneeUser({ user, issueId, showPresence = true }: AssigneeUserProps) {
+   const [activated, setActivated] = useState(false);
    const [open, setOpen] = useState(false);
+
+   const triggerButton = (
+      <button
+         type="button"
+         className="relative w-fit focus:outline-none"
+         onClick={
+            activated
+               ? undefined
+               : (event) => {
+                    event.stopPropagation();
+                    setActivated(true);
+                    setOpen(true);
+                 }
+         }
+      >
+         <AssigneeAvatar user={user} />
+         {user && showPresence && (
+            <span
+               className="border-background absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full border-2"
+               style={{ backgroundColor: statusUserColors[user.status] }}
+            >
+               <span className="sr-only">{user.status}</span>
+            </span>
+         )}
+      </button>
+   );
+
+   if (!activated) {
+      return triggerButton;
+   }
+
+   return (
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+         <DropdownMenuTrigger asChild>{triggerButton}</DropdownMenuTrigger>
+         {open ? (
+            <AssigneeUserMenuContent user={user} issueId={issueId} onClose={() => setOpen(false)} />
+         ) : null}
+      </DropdownMenu>
+   );
+}
+
+function AssigneeUserMenuContent({
+   user,
+   issueId,
+   onClose,
+}: {
+   user: User | null;
+   issueId: string;
+   onClose: () => void;
+}) {
    const { updateIssueAssignee } = useIssuesData();
    const currentUser = useViewerUser();
    const personalAssigneeOptions = [currentUser];
 
    return (
-      <DropdownMenu open={open} onOpenChange={setOpen}>
-         <DropdownMenuTrigger asChild>
-            <button type="button" className="relative w-fit focus:outline-none">
-               <AssigneeAvatar user={user} />
-               {user && showPresence && (
-                  <span
-                     className="border-background absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full border-2"
-                     style={{ backgroundColor: statusUserColors[user.status] }}
-                  >
-                     <span className="sr-only">{user.status}</span>
-                  </span>
-               )}
-            </button>
-         </DropdownMenuTrigger>
-         <DropdownMenuContent align="start" className="w-[206px]">
-            <DropdownMenuLabel>Assign to…</DropdownMenuLabel>
+      <DropdownMenuContent align="start" className="w-[206px]">
+         <DropdownMenuLabel>Assign to…</DropdownMenuLabel>
+         <DropdownMenuItem
+            onClick={(e) => {
+               e.stopPropagation();
+               updateIssueAssignee(issueId, null);
+               onClose();
+            }}
+         >
+            <div className="flex items-center gap-2">
+               <UserIcon className="size-5" />
+               <span>No assignee</span>
+            </div>
+            {!user && <CheckIcon className="ml-auto size-4" />}
+         </DropdownMenuItem>
+         <DropdownMenuSeparator />
+         {personalAssigneeOptions.map((assigneeOption) => (
             <DropdownMenuItem
+               key={assigneeOption.id}
                onClick={(e) => {
                   e.stopPropagation();
-                  updateIssueAssignee(issueId, null);
-                  setOpen(false);
+                  updateIssueAssignee(issueId, assigneeOption);
+                  onClose();
                }}
             >
                <div className="flex items-center gap-2">
-                  <UserIcon className="size-5" />
-                  <span>No assignee</span>
+                  <Avatar className="size-5">
+                     <AvatarImage src={assigneeOption.avatarUrl} alt={assigneeOption.name} />
+                     <AvatarFallback>{assigneeOption.name[0]}</AvatarFallback>
+                  </Avatar>
+                  <span>{assigneeOption.name}</span>
                </div>
-               {!user && <CheckIcon className="ml-auto size-4" />}
+               {user?.id === assigneeOption.id && <CheckIcon className="ml-auto size-4" />}
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            {personalAssigneeOptions.map((assigneeOption) => (
-               <DropdownMenuItem
-                  key={assigneeOption.id}
-                  onClick={(e) => {
-                     e.stopPropagation();
-                     updateIssueAssignee(issueId, assigneeOption);
-                     setOpen(false);
-                  }}
-               >
-                  <div className="flex items-center gap-2">
-                     <Avatar className="size-5">
-                        <AvatarImage src={assigneeOption.avatarUrl} alt={assigneeOption.name} />
-                        <AvatarFallback>{assigneeOption.name[0]}</AvatarFallback>
-                     </Avatar>
-                     <span>{assigneeOption.name}</span>
-                  </div>
-                  {user?.id === assigneeOption.id && <CheckIcon className="ml-auto size-4" />}
-               </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>{currentUser.name}</DropdownMenuLabel>
-         </DropdownMenuContent>
-      </DropdownMenu>
+         ))}
+         <DropdownMenuSeparator />
+         <DropdownMenuLabel>{currentUser.name}</DropdownMenuLabel>
+      </DropdownMenuContent>
    );
 }
