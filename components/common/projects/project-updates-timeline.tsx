@@ -1,10 +1,11 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { Activity, MoreHorizontal, Pencil, Layers2 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { viewerProfileToUser } from '@/lib/current-user';
 import type { Health, ProjectTimelineArea, ProjectTimelineUpdate } from '@/lib/models';
@@ -13,6 +14,7 @@ import { useViewerProfile } from '@/src/data/viewer';
 import { useProjectOptions } from '@/hooks/use-project-options';
 import { CreateProjectUpdateButton } from './create-project-update-dialog';
 import { ProjectHealthIcon } from './project-health-icon';
+import { ProjectUpdateContextMenu } from './project-update-context-menu';
 import { ProjectUpdateMentionText } from './project-update-mention-text';
 import {
    DropdownMenu,
@@ -84,6 +86,7 @@ export function ProjectUpdatesTimeline({
    databaseError,
    isConnected,
 }: ProjectUpdatesTimelineProps) {
+   const navigate = useNavigate();
    const viewer = viewerProfileToUser(useViewerProfile());
    const projectOptions = useProjectOptions();
    const projectKeys = useMemo(
@@ -228,75 +231,96 @@ export function ProjectUpdatesTimeline({
 
                      <div className="space-y-10">
                         {section.items.map((update) => (
-                           <article key={update.id} className="group relative">
-                              <DropdownMenu>
-                                 <DropdownMenuTrigger asChild>
-                                    <Button
-                                       variant="ghost"
-                                       size="icon"
-                                       className="absolute right-0 top-0 size-7 text-muted-foreground opacity-70 hover:opacity-100"
-                                       aria-label="Update actions"
+                           <ContextMenu key={update.id}>
+                              <ContextMenuTrigger asChild>
+                                 <article className="group relative rounded-lg">
+                                    <DropdownMenu>
+                                       <DropdownMenuTrigger asChild>
+                                          <Button
+                                             variant="ghost"
+                                             size="icon"
+                                             className="absolute right-0 top-0 size-7 text-muted-foreground opacity-70 hover:opacity-100"
+                                             aria-label="Update actions"
+                                          >
+                                             <MoreHorizontal className="size-4" />
+                                          </Button>
+                                       </DropdownMenuTrigger>
+                                       <DropdownMenuContent align="end">
+                                          <DropdownMenuItem
+                                             onClick={() => setEditingUpdate(update)}
+                                          >
+                                             <Pencil className="size-4" />
+                                             Edit update
+                                          </DropdownMenuItem>
+                                       </DropdownMenuContent>
+                                    </DropdownMenu>
+
+                                    <Link
+                                       to="/projects/$projectSlug"
+                                       params={{ projectSlug: update.project.slug }}
+                                       className="inline-flex max-w-[calc(100%-36px)] text-xl font-semibold tracking-normal hover:underline"
                                     >
-                                       <MoreHorizontal className="size-4" />
-                                    </Button>
-                                 </DropdownMenuTrigger>
-                                 <DropdownMenuContent align="end">
-                                    <DropdownMenuItem onClick={() => setEditingUpdate(update)}>
-                                       <Pencil className="size-4" />
-                                       Edit update
-                                    </DropdownMenuItem>
-                                 </DropdownMenuContent>
-                              </DropdownMenu>
+                                       <span className="truncate">{update.project.name}</span>
+                                    </Link>
 
-                              <Link
-                                 to="/projects/$projectSlug"
-                                 params={{ projectSlug: update.project.slug }}
-                                 className="inline-flex max-w-[calc(100%-36px)] text-xl font-semibold tracking-normal hover:underline"
-                              >
-                                 <span className="truncate">{update.project.name}</span>
-                              </Link>
+                                    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
+                                       <span
+                                          className={cn(
+                                             'inline-flex items-center gap-1.5 font-medium',
+                                             healthClassName[update.health]
+                                          )}
+                                       >
+                                          <HealthIcon health={update.health} />
+                                          {healthLabel[update.health]}
+                                       </span>
+                                       <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                                          <Avatar className="size-5">
+                                             <AvatarImage
+                                                src={viewer.avatarUrl}
+                                                alt={viewer.name}
+                                             />
+                                             <AvatarFallback>
+                                                {viewer.name.charAt(0)}
+                                             </AvatarFallback>
+                                          </Avatar>
+                                          {viewer.name}
+                                       </span>
+                                       <span
+                                          className="inline-flex items-center gap-1.5"
+                                          style={{ color: update.attention.color }}
+                                       >
+                                          <span
+                                             className="size-2 rounded-full"
+                                             style={{ backgroundColor: update.attention.color }}
+                                          />
+                                          {update.attention.name}
+                                       </span>
+                                       <span className="text-muted-foreground">
+                                          {formatPulseDate(update.createdAt)}
+                                       </span>
+                                    </div>
 
-                              <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
-                                 <span
-                                    className={cn(
-                                       'inline-flex items-center gap-1.5 font-medium',
-                                       healthClassName[update.health]
-                                    )}
-                                 >
-                                    <HealthIcon health={update.health} />
-                                    {healthLabel[update.health]}
-                                 </span>
-                                 <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                                    <Avatar className="size-5">
-                                       <AvatarImage src={viewer.avatarUrl} alt={viewer.name} />
-                                       <AvatarFallback>{viewer.name.charAt(0)}</AvatarFallback>
-                                    </Avatar>
-                                    {viewer.name}
-                                 </span>
-                                 <span
-                                    className="inline-flex items-center gap-1.5"
-                                    style={{ color: update.attention.color }}
-                                 >
-                                    <span
-                                       className="size-2 rounded-full"
-                                       style={{ backgroundColor: update.attention.color }}
-                                    />
-                                    {update.attention.name}
-                                 </span>
-                                 <span className="text-muted-foreground">
-                                    {formatPulseDate(update.createdAt)}
-                                 </span>
-                              </div>
-
-                              <p className="mt-4 max-w-3xl whitespace-pre-wrap text-[15px] leading-6 text-foreground">
-                                 <ProjectUpdateMentionText
-                                    body={update.body}
-                                    mentions={update.areaMentions}
-                                    linkIssues
-                                    projectKeys={projectKeys}
-                                 />
-                              </p>
-                           </article>
+                                    <p className="mt-4 max-w-3xl whitespace-pre-wrap text-[15px] leading-6 text-foreground">
+                                       <ProjectUpdateMentionText
+                                          body={update.body}
+                                          mentions={update.areaMentions}
+                                          linkIssues
+                                          projectKeys={projectKeys}
+                                       />
+                                    </p>
+                                 </article>
+                              </ContextMenuTrigger>
+                              <ProjectUpdateContextMenu
+                                 body={update.body}
+                                 onOpenProject={() =>
+                                    void navigate({
+                                       to: '/projects/$projectSlug',
+                                       params: { projectSlug: update.project.slug },
+                                    })
+                                 }
+                                 onEditUpdate={() => setEditingUpdate(update)}
+                              />
+                           </ContextMenu>
                         ))}
                      </div>
                   </section>

@@ -34,7 +34,12 @@ function HomePage() {
       <MainLayout headersNumber={1}>
          <WorkspaceHome
             issues={issuesData.issues}
+            issueStatuses={issuesData.statusOptions}
+            issuePriorities={issuesData.priorityOptions}
             projects={projectsData.projects}
+            projectStatuses={projectsData.statusOptions}
+            projectPriorities={projectsData.priorityOptions}
+            projectAttentions={projectsData.attentionOptions}
             updates={updatesData.updates}
          />
       </MainLayout>
