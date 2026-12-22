@@ -92,6 +92,16 @@ const shortcuts = [
       context: 'Issues',
    },
    {
+      action: 'Copy issue IDs',
+      keys: 'Cmd/Ctrl + C',
+      context: 'Issues',
+   },
+   {
+      action: 'Mark as objectives',
+      keys: 'O',
+      context: 'Issues',
+   },
+   {
       action: 'Set status',
       keys: 'S',
       context: 'Issues',

@@ -20,6 +20,7 @@ import { toast } from 'sonner';
 import { IssueListItem } from '@/lib/db/issues';
 import { viewerProfileToUser } from '@/lib/current-user';
 import { copyIssueText } from '@/lib/issue-clipboard';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { toPresentationIssue } from '@/lib/issues-presentation';
 import { type Issue, archivedStatus } from '@/lib/ui-catalog';
 import { cn } from '@/lib/utils';
@@ -119,6 +120,8 @@ function useIssueWorkspaceShortcuts({
    onToggleIssueSelection,
    onClearIssueSelection,
    onOpenIssueActionPicker,
+   onCopyIds,
+   onMarkAsObjectives,
 }: {
    selectedIssue?: Issue;
    visibleNavigationIssues: Issue[];
@@ -128,9 +131,31 @@ function useIssueWorkspaceShortcuts({
    onToggleIssueSelection: (issueId: string) => void;
    onClearIssueSelection: () => void;
    onOpenIssueActionPicker: (action: IssueActionKind) => void;
+   onCopyIds: () => void;
+   onMarkAsObjectives: () => void;
 }) {
    useEffect(() => {
       const handleKeyDown = (event: KeyboardEvent) => {
+         const isCopy =
+            (event.metaKey || event.ctrlKey) &&
+            !event.altKey &&
+            !event.shiftKey &&
+            event.key.toLowerCase() === 'c';
+
+         if (isCopy) {
+            // Highlighted text keeps the native copy.
+            if (
+               actionTargetIssuesCount > 0 &&
+               !window.getSelection()?.toString() &&
+               !isEditableTarget(event.target) &&
+               !hasOpenKeyboardBlockingLayer()
+            ) {
+               event.preventDefault();
+               onCopyIds();
+            }
+            return;
+         }
+
          if (event.metaKey || event.ctrlKey || event.altKey) {
             return;
          }
@@ -196,6 +221,16 @@ function useIssueWorkspaceShortcuts({
             return;
          }
 
+         if (!event.shiftKey && normalizedKey === 'o') {
+            if (actionTargetIssuesCount === 0) {
+               return;
+            }
+
+            event.preventDefault();
+            onMarkAsObjectives();
+            return;
+         }
+
          if (!event.shiftKey && normalizedKey === 's') {
             if (actionTargetIssuesCount === 0) {
                return;
@@ -241,6 +276,8 @@ function useIssueWorkspaceShortcuts({
    }, [
       actionTargetIssuesCount,
       onClearIssueSelection,
+      onCopyIds,
+      onMarkAsObjectives,
       onOpenIssueActionPicker,
       onSelectIssue,
       onToggleIssueSelection,
@@ -556,33 +593,36 @@ function IssuesWorkspaceContent({
       return selectedIssue ? [selectedIssue] : [];
    }, [selectedIssue, selectedIssueIds.size, visibleSelectedIssues]);
    // Copies in on-screen order; selected issues inside collapsed groups go last.
-   const copySelectedIds = useCallback(() => {
+   const copyTargetIds = useCallback(() => {
+      const targetIds = new Set(actionTargetIssues.map((issue) => issue.id));
       const identifiers = new Set(
          [
-            ...visibleNavigationIssues.filter((issue) => selectedIssueIds.has(issue.id)),
-            ...visibleSelectedIssues,
+            ...visibleNavigationIssues.filter((issue) => targetIds.has(issue.id)),
+            ...actionTargetIssues,
          ].map((issue) => issue.identifier)
       );
+      if (identifiers.size === 0) {
+         return;
+      }
+
       void copyIssueText(
          [...identifiers].join(', '),
          identifiers.size === 1 ? 'ID' : `${identifiers.size} IDs`
       );
-   }, [selectedIssueIds, visibleNavigationIssues, visibleSelectedIssues]);
-   const markSelectedAsObjectives = useCallback(() => {
-      if (visibleSelectedIssues.length === 0) {
+   }, [actionTargetIssues, visibleNavigationIssues]);
+   const markTargetsAsObjectives = useCallback(() => {
+      if (actionTargetIssues.length === 0) {
          return;
       }
 
-      const count = visibleSelectedIssues.length;
+      const count = actionTargetIssues.length;
       setObjectiveIssueIds(
-         Array.from(
-            new Set([...objectiveIssueIds, ...visibleSelectedIssues.map((issue) => issue.id)])
-         )
+         Array.from(new Set([...objectiveIssueIds, ...actionTargetIssues.map((issue) => issue.id)]))
       );
       toast.success(
          `${count} ${count === 1 ? 'issue added' : 'issues added'} as graph ${count === 1 ? 'objective' : 'objectives'}`
       );
-   }, [objectiveIssueIds, setObjectiveIssueIds, visibleSelectedIssues]);
+   }, [objectiveIssueIds, setObjectiveIssueIds, actionTargetIssues]);
 
    useEffect(() => {
       setSelectedIssueIds((current) => {
@@ -602,6 +642,8 @@ function IssuesWorkspaceContent({
       onToggleIssueSelection: toggleIssueSelection,
       onClearIssueSelection: clearIssueSelection,
       onOpenIssueActionPicker: openIssueActionPicker,
+      onCopyIds: copyTargetIds,
+      onMarkAsObjectives: markTargetsAsObjectives,
    });
 
    if (databaseError) {
@@ -650,8 +692,8 @@ function IssuesWorkspaceContent({
                   selectedIssueIds,
                   onSelectIssue: handleListSelectIssue,
                   onToggleIssueSelection: handleListToggleIssueSelection,
-                  onMarkSelectedAsObjectives: markSelectedAsObjectives,
-                  onCopySelectedIds: copySelectedIds,
+                  onMarkSelectedAsObjectives: markTargetsAsObjectives,
+                  onCopySelectedIds: copyTargetIds,
                   onClearIssueSelection: clearIssueSelection,
                   collapsedParentIds,
                   collapsedStatusIds,
@@ -696,8 +738,8 @@ function IssuesWorkspaceContent({
                selectedIssueIds={selectedIssueIds}
                onSelectIssue={handleListSelectIssue}
                onToggleIssueSelection={handleListToggleIssueSelection}
-               onMarkSelectedAsObjectives={markSelectedAsObjectives}
-               onCopySelectedIds={copySelectedIds}
+               onMarkSelectedAsObjectives={markTargetsAsObjectives}
+               onCopySelectedIds={copyTargetIds}
                onClearIssueSelection={clearIssueSelection}
                collapsedParentIds={collapsedParentIds}
                collapsedStatusIds={collapsedStatusIds}
@@ -1079,26 +1121,36 @@ function IssuesListPanel({
                   </span>
                )}
                <div className="ml-auto flex items-center gap-1.5">
-                  <Button
-                     type="button"
-                     size="xs"
-                     variant="secondary"
-                     disabled={selectedIssueIds.size === hiddenSelectedCount}
-                     onClick={onCopySelectedIds}
-                  >
-                     <Hash className="size-3.5" />
-                     Copy IDs
-                  </Button>
-                  <Button
-                     type="button"
-                     size="xs"
-                     variant="secondary"
-                     disabled={selectedIssueIds.size === hiddenSelectedCount}
-                     onClick={onMarkSelectedAsObjectives}
-                  >
-                     <Crosshair className="size-3.5 text-orange-500" />
-                     Mark as objectives
-                  </Button>
+                  <Tooltip>
+                     <TooltipTrigger asChild>
+                        <Button
+                           type="button"
+                           size="xs"
+                           variant="secondary"
+                           disabled={selectedIssueIds.size === hiddenSelectedCount}
+                           onClick={onCopySelectedIds}
+                        >
+                           <Hash className="size-3.5" />
+                           Copy IDs
+                        </Button>
+                     </TooltipTrigger>
+                     <TooltipContent side="bottom">Ctrl+C</TooltipContent>
+                  </Tooltip>
+                  <Tooltip>
+                     <TooltipTrigger asChild>
+                        <Button
+                           type="button"
+                           size="xs"
+                           variant="secondary"
+                           disabled={selectedIssueIds.size === hiddenSelectedCount}
+                           onClick={onMarkSelectedAsObjectives}
+                        >
+                           <Crosshair className="size-3.5 text-orange-500" />
+                           Mark as objectives
+                        </Button>
+                     </TooltipTrigger>
+                     <TooltipContent side="bottom">O</TooltipContent>
+                  </Tooltip>
                   <Button type="button" size="xs" variant="ghost" onClick={onClearIssueSelection}>
                      Clear
                   </Button>
