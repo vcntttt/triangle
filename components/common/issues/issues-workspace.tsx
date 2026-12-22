@@ -15,10 +15,11 @@ import { useNavigate } from '@tanstack/react-router';
 import { DndProvider } from 'react-dnd';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import type { ImperativePanelHandle } from 'react-resizable-panels';
-import { Crosshair, X } from 'lucide-react';
+import { Crosshair, Hash, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { IssueListItem } from '@/lib/db/issues';
 import { viewerProfileToUser } from '@/lib/current-user';
+import { copyIssueText } from '@/lib/issue-clipboard';
 import { toPresentationIssue } from '@/lib/issues-presentation';
 import { type Issue, archivedStatus } from '@/lib/ui-catalog';
 import { cn } from '@/lib/utils';
@@ -554,6 +555,19 @@ function IssuesWorkspaceContent({
 
       return selectedIssue ? [selectedIssue] : [];
    }, [selectedIssue, selectedIssueIds.size, visibleSelectedIssues]);
+   // Copies in on-screen order; selected issues inside collapsed groups go last.
+   const copySelectedIds = useCallback(() => {
+      const identifiers = new Set(
+         [
+            ...visibleNavigationIssues.filter((issue) => selectedIssueIds.has(issue.id)),
+            ...visibleSelectedIssues,
+         ].map((issue) => issue.identifier)
+      );
+      void copyIssueText(
+         [...identifiers].join(', '),
+         identifiers.size === 1 ? 'ID' : `${identifiers.size} IDs`
+      );
+   }, [selectedIssueIds, visibleNavigationIssues, visibleSelectedIssues]);
    const markSelectedAsObjectives = useCallback(() => {
       if (visibleSelectedIssues.length === 0) {
          return;
@@ -637,6 +651,7 @@ function IssuesWorkspaceContent({
                   onSelectIssue: handleListSelectIssue,
                   onToggleIssueSelection: handleListToggleIssueSelection,
                   onMarkSelectedAsObjectives: markSelectedAsObjectives,
+                  onCopySelectedIds: copySelectedIds,
                   onClearIssueSelection: clearIssueSelection,
                   collapsedParentIds,
                   collapsedStatusIds,
@@ -682,6 +697,7 @@ function IssuesWorkspaceContent({
                onSelectIssue={handleListSelectIssue}
                onToggleIssueSelection={handleListToggleIssueSelection}
                onMarkSelectedAsObjectives={markSelectedAsObjectives}
+               onCopySelectedIds={copySelectedIds}
                onClearIssueSelection={clearIssueSelection}
                collapsedParentIds={collapsedParentIds}
                collapsedStatusIds={collapsedStatusIds}
@@ -833,6 +849,7 @@ interface IssuesListPanelProps {
    onSelectIssue: (issue: Issue) => void;
    onToggleIssueSelection: (issue: Issue) => void;
    onMarkSelectedAsObjectives: () => void;
+   onCopySelectedIds: () => void;
    onClearIssueSelection: () => void;
    collapsedParentIds: ReadonlySet<string>;
    collapsedStatusIds: ReadonlySet<string>;
@@ -973,6 +990,7 @@ function IssuesListPanel({
    onSelectIssue,
    onToggleIssueSelection,
    onMarkSelectedAsObjectives,
+   onCopySelectedIds,
    onClearIssueSelection,
    collapsedParentIds,
    collapsedStatusIds,
@@ -1039,7 +1057,7 @@ function IssuesListPanel({
       >
          {viewType === 'list' && selectedIssueIds.size > 0 && (
             <div
-               className="flex shrink-0 items-center gap-3 border-b border-primary/15 bg-primary/[0.04] px-6 py-2"
+               className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-primary/15 bg-primary/[0.04] px-6 py-2"
                role="status"
                aria-live="polite"
             >
@@ -1061,6 +1079,16 @@ function IssuesListPanel({
                   </span>
                )}
                <div className="ml-auto flex items-center gap-1.5">
+                  <Button
+                     type="button"
+                     size="xs"
+                     variant="secondary"
+                     disabled={selectedIssueIds.size === hiddenSelectedCount}
+                     onClick={onCopySelectedIds}
+                  >
+                     <Hash className="size-3.5" />
+                     Copy IDs
+                  </Button>
                   <Button
                      type="button"
                      size="xs"
