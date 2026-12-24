@@ -9,8 +9,8 @@ export function slugifyHeading(value: string) {
       value
          .toLowerCase()
          .trim()
-         .replace(/[`*_~]/g, '')
-         .replace(/[^a-z0-9\s-]/g, '')
+         .replace(/[`*~]/g, '')
+         .replace(/[^\p{L}\p{N}_\s-]/gu, '')
          .replace(/\s+/g, '-')
          .replace(/-+/g, '-')
          .replace(/^-+|-+$/g, '') || 'section'

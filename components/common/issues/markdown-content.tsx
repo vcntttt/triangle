@@ -12,9 +12,10 @@ import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
 import { useMemo } from 'react';
 import type { ElementType, ReactNode } from 'react';
-import { getHeadingId } from '@/lib/markdown-outline';
+import { extractMarkdownHeadings, getHeadingId } from '@/lib/markdown-outline';
+import { cn } from '@/lib/utils';
 
-const tableDividerCellPattern = /^:?-{3,}:?$/;
+const tableDividerCellPattern = /^:?-+:?$/;
 const languageAliases: Record<string, string> = {
    bash: 'bash',
    cjs: 'javascript',
@@ -59,11 +60,19 @@ function nextOccurrenceKey(prefix: string, value: string, occurrences: Map<strin
    return `${prefix}-${value}-${occurrence}`;
 }
 
-function renderInline(text: string): ReactNode[] {
+function resolveHref(href: string, baseUrl?: string) {
+   if (!baseUrl || href.startsWith('#') || !URL.canParse(href, baseUrl)) return href;
+   return new URL(href, baseUrl).toString();
+}
+
+function renderInline(text: string, baseUrl?: string): ReactNode[] {
+   // An underscore inside a word, as in snake_case, is text.
    const tokenPattern =
-      /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|\[[^\]]+\]\([^\s)]+\))/g;
+      /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|(?<![\p{L}\p{N}_])(?:__[^_]+__|_[^_]+_)(?![\p{L}\p{N}_])|\[[^\]]+\]\([^\s)]+\))/gu;
    const tokenOccurrences = new Map<string, number>();
-   return text.split(tokenPattern).map((token) => {
+   return text.split(tokenPattern).map((token, index) => {
+      // split() leaves the captured tokens at the odd positions.
+      if (index % 2 === 0) return token;
       const key = nextOccurrenceKey('inline', token, tokenOccurrences);
       if (token.startsWith('`') && token.endsWith('`')) {
          return (
@@ -76,25 +85,25 @@ function renderInline(text: string): ReactNode[] {
          (token.startsWith('**') && token.endsWith('**')) ||
          (token.startsWith('__') && token.endsWith('__'))
       ) {
-         return <strong key={key}>{token.slice(2, -2)}</strong>;
+         return <strong key={key}>{renderInline(token.slice(2, -2), baseUrl)}</strong>;
       }
       if (
          (token.startsWith('*') && token.endsWith('*')) ||
          (token.startsWith('_') && token.endsWith('_'))
       ) {
-         return <em key={key}>{token.slice(1, -1)}</em>;
+         return <em key={key}>{renderInline(token.slice(1, -1), baseUrl)}</em>;
       }
       const link = token.match(/^\[([^\]]+)\]\(([^\s)]+)\)$/);
       if (link) {
          return (
             <a
                key={key}
-               href={link[2]}
-               target="_blank"
+               href={resolveHref(link[2], baseUrl)}
+               target={link[2].startsWith('#') ? undefined : '_blank'}
                rel="noreferrer"
                className="text-primary underline underline-offset-2"
             >
-               {link[1]}
+               {renderInline(link[1])}
             </a>
          );
       }
@@ -165,7 +174,24 @@ function CodeBlock({ code, language }: { code: string; language?: string }) {
    );
 }
 
-export function MarkdownContent({ content }: { content: string }) {
+const documentHeadingSizes = ['text-xl', 'text-lg', 'text-base'];
+
+// `variant="document"` sizes headings by level, for texts long enough to need the hierarchy.
+// `baseUrl` is where the text lives, so its relative links keep working.
+export function MarkdownContent({
+   content,
+   variant = 'compact',
+   baseUrl,
+}: {
+   content: string;
+   variant?: 'compact' | 'document';
+   baseUrl?: string;
+}) {
+   // In a document the first level used goes right below the page title, whichever it is.
+   const levelShift =
+      variant === 'document'
+         ? 2 - Math.min(...extractMarkdownHeadings(content).map(({ level }) => level), 6)
+         : 1;
    const lines = content.replace(/\r\n?/g, '\n').split('\n');
    const blocks: ReactNode[] = [];
    const headingOccurrences = new Map<string, number>();
@@ -176,7 +202,7 @@ export function MarkdownContent({ content }: { content: string }) {
       if (!paragraph.length) return;
       blocks.push(
          <p key={`paragraph-${blocks.length}`} className="text-[15px] leading-7">
-            {renderInline(paragraph.join(' '))}
+            {renderInline(paragraph.join(' '), baseUrl)}
          </p>
       );
       paragraph = [];
@@ -186,7 +212,13 @@ export function MarkdownContent({ content }: { content: string }) {
       const List = list.ordered ? 'ol' : 'ul';
       const itemOccurrences = new Map<string, number>();
       blocks.push(
-         <List key={`list-${blocks.length}`} className="space-y-2 pl-6 text-[15px] leading-7">
+         <List
+            key={`list-${blocks.length}`}
+            className={cn(
+               'space-y-1 pl-6 text-[15px] leading-7 marker:text-muted-foreground',
+               list.ordered ? 'list-decimal' : 'list-disc'
+            )}
+         >
             {list.items.map((item) => {
                const key = nextOccurrenceKey('item', item, itemOccurrences);
                const checked = /^\[[ xX]\]\s+/.test(item);
@@ -204,7 +236,7 @@ export function MarkdownContent({ content }: { content: string }) {
                            {item.startsWith('[x]') || item.startsWith('[X]') ? '✓' : ''}
                         </span>
                      )}
-                     <span>{renderInline(itemText)}</span>
+                     <span>{renderInline(itemText, baseUrl)}</span>
                   </li>
                );
             })}
@@ -282,7 +314,7 @@ export function MarkdownContent({ content }: { content: string }) {
                               key={nextOccurrenceKey('header-cell', cell, headerCellOccurrences)}
                               className="px-3 py-2 font-semibold first:pl-0"
                            >
-                              {renderInline(cell)}
+                              {renderInline(cell, baseUrl)}
                            </th>
                         ))}
                      </tr>
@@ -298,7 +330,7 @@ export function MarkdownContent({ content }: { content: string }) {
                                     key={nextOccurrenceKey('cell', cell, cellOccurrences)}
                                     className="px-3 py-2 align-top first:pl-0"
                                  >
-                                    {renderInline(cell)}
+                                    {renderInline(cell, baseUrl)}
                                  </td>
                               ))}
                            </tr>
@@ -311,15 +343,19 @@ export function MarkdownContent({ content }: { content: string }) {
       } else if (heading) {
          flushParagraph();
          flushList();
-         const Tag = `h${Math.min(heading[1].length + 1, 6)}` as ElementType;
+         const Tag = `h${Math.min(heading[1].length + levelShift, 6)}` as ElementType;
          const headingId = getHeadingId(heading[2], headingOccurrences);
          blocks.push(
             <Tag
                key={`heading-${blocks.length}`}
                id={headingId}
-               className="mt-6 scroll-mt-6 text-base font-semibold leading-tight tracking-tight first:mt-0"
+               className={cn(
+                  'mt-6 scroll-mt-6 text-base font-semibold leading-tight tracking-tight first:mt-0',
+                  variant === 'document' && documentHeadingSizes[heading[1].length - 1],
+                  variant === 'document' && heading[1].length < 3 && 'mt-9'
+               )}
             >
-               {renderInline(heading[2])}
+               {renderInline(heading[2], baseUrl)}
             </Tag>
          );
       } else if (blockquote) {
@@ -339,7 +375,11 @@ export function MarkdownContent({ content }: { content: string }) {
                key={`blockquote-${blocks.length}`}
                className="rounded-r-md border-l-2 border-primary/60 bg-primary/[0.04] px-4 py-3 text-muted-foreground"
             >
-               <MarkdownContent content={quoteLines.join('\n')} />
+               <MarkdownContent
+                  content={quoteLines.join('\n')}
+                  variant={variant}
+                  baseUrl={baseUrl}
+               />
             </blockquote>
          );
       } else if (unordered || ordered) {
@@ -363,5 +403,5 @@ export function MarkdownContent({ content }: { content: string }) {
    flushParagraph();
    flushList();
 
-   return <div className="space-y-5 text-[15px] text-foreground/90">{blocks}</div>;
+   return <div className="space-y-5 text-[15px] break-words text-foreground/90">{blocks}</div>;
 }
