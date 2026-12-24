@@ -38,7 +38,7 @@ A document has one owner. Triangle owns the ones created or imported here, and t
 
 To replace the body of an existing document, `triangle_save_document` requires the `updatedAt` value returned by `triangle_get_document`. If the document changed in between, the call fails instead of overwriting the newer text.
 
-Public repositories need no credentials, although GitHub then allows only 60 API requests an hour and each read uses two. Private ones need a GitHub token with read-only access to their contents, stored as `GITHUB_DOCS_TOKEN` in the Convex deployment's environment.
+Public repositories need no credentials, although GitHub then allows only 60 API requests an hour and each read uses two. Private ones need a GitHub token with read-only access to their contents, stored as `GITHUB_DOCS_TOKEN` in the Convex deployment's environment. Infisical keeps the backup in `solo-dev / prod / /triangle/backend`; nothing syncs the two, so replace it in both when it changes.
 
 ## Project health
 
