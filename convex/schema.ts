@@ -328,4 +328,38 @@ export default defineSchema({
       createdAt: v.number(),
       updatedAt: v.number(),
    }).index('by_updatedAt', ['updatedAt']),
+   // Every document has one owner: Triangle, or the Git repository it was read from.
+   // The body lives in documentContents so lists never load it.
+   documents: defineTable({
+      title: v.string(),
+      source: v.union(v.literal('triangle'), v.literal('repository')),
+      projectId: v.optional(v.id('projects')),
+      repositoryFile: v.optional(v.object({ path: v.string(), sha: v.string(), url: v.string() })),
+      createdAt: v.number(),
+      updatedAt: v.number(),
+   })
+      .index('by_source_updatedAt', ['source', 'updatedAt'])
+      .index('by_project_source_updatedAt', ['projectId', 'source', 'updatedAt'])
+      .searchIndex('search_title', { searchField: 'title' }),
+   documentContents: defineTable({
+      documentId: v.id('documents'),
+      body: v.string(),
+   })
+      .index('by_document', ['documentId'])
+      .searchIndex('search_body', { searchField: 'body' }),
+   documentIssues: defineTable({
+      documentId: v.id('documents'),
+      issueId: v.id('issues'),
+   })
+      .index('by_document_issue', ['documentId', 'issueId'])
+      .index('by_issue', ['issueId']),
+   // Kept apart from projects so a sync does not refresh every query that reads a project.
+   projectRepositories: defineTable({
+      projectId: v.id('projects'),
+      fullName: v.string(),
+      status: v.union(v.literal('syncing'), v.literal('ready'), v.literal('error')),
+      // What the last sync could not do: the failure, or the files it left out.
+      message: v.optional(v.string()),
+      syncedAt: v.optional(v.number()),
+   }).index('by_project', ['projectId']),
 });

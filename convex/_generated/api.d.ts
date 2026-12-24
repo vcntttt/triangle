@@ -8,6 +8,9 @@
  * @module
  */
 
+import type * as crons from "../crons.js";
+import type * as documentRecords from "../documentRecords.js";
+import type * as documents from "../documents.js";
 import type * as experiments from "../experiments.js";
 import type * as issueAutomations from "../issueAutomations.js";
 import type * as issueStatusOptions from "../issueStatusOptions.js";
@@ -16,6 +19,7 @@ import type * as issues from "../issues.js";
 import type * as labels from "../labels.js";
 import type * as liveReferences from "../liveReferences.js";
 import type * as projects from "../projects.js";
+import type * as repositories from "../repositories.js";
 import type * as viewer from "../viewer.js";
 
 import type {
@@ -25,6 +29,9 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  crons: typeof crons;
+  documentRecords: typeof documentRecords;
+  documents: typeof documents;
   experiments: typeof experiments;
   issueAutomations: typeof issueAutomations;
   issueStatusOptions: typeof issueStatusOptions;
@@ -33,6 +40,7 @@ declare const fullApi: ApiFromModules<{
   labels: typeof labels;
   liveReferences: typeof liveReferences;
   projects: typeof projects;
+  repositories: typeof repositories;
   viewer: typeof viewer;
 }>;
 

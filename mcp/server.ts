@@ -856,6 +856,117 @@ export function createTriangleMcpServer(
    );
 
    server.registerTool(
+      'triangle_list_documents',
+      {
+         title: 'List or search Triangle documents',
+         description:
+            'Markdown documents without their body. source "triangle" is written here and editable; "repository" is read from the project\'s GitHub repository and is read-only. With query, searches titles and bodies.',
+         inputSchema: {
+            query: z.string().min(1).optional(),
+            projectId: z.string().min(1).optional(),
+         },
+         annotations: { readOnlyHint: true },
+      },
+      ({ query, projectId }) =>
+         run(() =>
+            query
+               ? convex.query(api.documents.search, { query, projectId })
+               : convex.query(api.documents.list, { projectId })
+         )
+   );
+
+   server.registerTool(
+      'triangle_get_document',
+      {
+         title: 'Read a Triangle document',
+         description:
+            'The Markdown body and linked issues. Pass its updatedAt as expectedUpdatedAt when saving.',
+         inputSchema: { documentId: z.string().min(1) },
+         annotations: { readOnlyHint: true },
+      },
+      (input) => run(() => convex.query(api.documents.get, input))
+   );
+
+   server.registerTool(
+      'triangle_save_document',
+      {
+         title: 'Create or edit a Triangle document',
+         description:
+            'Create (omit documentId; title and body are required) or edit a document, for plans, research, and notes that would not fit an issue. The title is shown apart, so leave it out of the body. body replaces the whole text: read the document first and pass its updatedAt as expectedUpdatedAt, so changes made meanwhile are not lost.',
+         inputSchema: {
+            documentId: z.string().min(1).optional(),
+            title: z.string().min(1).optional(),
+            body: z.string().optional().describe('Markdown'),
+            projectId: z.string().nullable().optional(),
+            expectedUpdatedAt: z.number().optional(),
+         },
+      },
+      ({ documentId, title, body, projectId, expectedUpdatedAt }) =>
+         run(async () => {
+            if (!documentId) {
+               if (!title || body === undefined) {
+                  throw new Error('title and body are required to create a document.');
+               }
+               const id = await convex.mutation(api.documents.create, { title, body, projectId });
+               return convex.query(api.documents.get, { documentId: id });
+            }
+            if (body !== undefined && expectedUpdatedAt === undefined) {
+               throw new Error(
+                  'Pass expectedUpdatedAt from triangle_get_document to replace body.'
+               );
+            }
+            await convex.mutation(api.documents.update, {
+               documentId,
+               title,
+               body,
+               projectId,
+               expectedUpdatedAt,
+            });
+            return convex.query(api.documents.get, { documentId });
+         })
+   );
+
+   server.registerTool(
+      'triangle_delete_document',
+      {
+         title: 'Delete a Triangle document',
+         description: 'Permanently delete a document written in Triangle.',
+         inputSchema: { documentId: z.string().min(1) },
+         annotations: { destructiveHint: true },
+      },
+      (input) => run(() => convex.mutation(api.documents.remove, input))
+   );
+
+   server.registerTool(
+      'triangle_link_document',
+      {
+         title: 'Link a document to an issue',
+         description:
+            'Link a document of either source to an issue, by id or identifier. linked: false removes the link.',
+         inputSchema: {
+            documentId: z.string().min(1),
+            issue: z.string().min(1),
+            linked: z.boolean().default(true),
+         },
+      },
+      (input) => run(() => convex.mutation(api.documents.setIssueLink, input))
+   );
+
+   server.registerTool(
+      'triangle_connect_repository',
+      {
+         title: 'Connect a project to its GitHub repository',
+         description:
+            'Read the Markdown files of a repository (owner/name) as documents of the project, now and every hour. Repeating the same repository reads it again. null disconnects and removes those documents and their issue links from Triangle.',
+         inputSchema: {
+            projectId: z.string().min(1),
+            repository: z.string().min(1).nullable(),
+         },
+      },
+      (input) => run(() => convex.mutation(api.repositories.connect, input))
+   );
+
+   server.registerTool(
       'triangle_list_experiments',
       {
          title: 'List Triangle experiments',

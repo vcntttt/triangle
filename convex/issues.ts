@@ -1,6 +1,7 @@
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { listIssueDocuments } from './documentRecords';
 import { applyIssueStatusAutomations } from './issueAutomations';
 import { listIssueStatusOptions } from './issueStatusOptions';
 import { defaultIssueStatuses } from './issueStatuses';
@@ -592,7 +593,7 @@ export const detail = query({
       const issue = await getIssueByIdentifier(ctx, issueIdentifier);
       if (!issue) return null;
       const issueId = issue.id as Id<'issues'>;
-      const [comments, activity, artifacts, attachments] = await Promise.all([
+      const [comments, activity, artifacts, attachments, documents] = await Promise.all([
          ctx.db
             .query('issueComments')
             .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
@@ -609,6 +610,7 @@ export const detail = query({
             .query('issueAttachments')
             .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
             .collect(),
+         listIssueDocuments(ctx, issueId),
       ]);
       const attachmentUrls = await Promise.all(
          attachments.map((attachment) => ctx.storage.getUrl(attachment.storageId))
@@ -663,6 +665,7 @@ export const detail = query({
             createdAt: nowIso(artifact.createdAt),
             updatedAt: nowIso(artifact.updatedAt),
          })),
+         documents,
          attachments: attachments.map((attachment, index) => ({
             id: attachment._id,
             fileName: attachment.fileName,
@@ -822,7 +825,7 @@ export const myWork = query({
 
 // Deletes an issue and everything attached to it: reparents children,
 // removes relations in both directions (including cross-project blockers),
-// comments, activity and artifacts. Shared by `remove` and project deletion.
+// comments, activity, artifacts and document links. Shared by `remove` and project deletion.
 export async function removeIssueCompletely(ctx: MutationCtx, issueId: Id<'issues'>) {
    const children = await ctx.db
       .query('issues')
@@ -847,7 +850,7 @@ export async function removeIssueCompletely(ctx: MutationCtx, issueId: Id<'issue
    await Promise.all(
       [...outgoingRelations, ...incomingRelations].map((relation) => ctx.db.delete(relation._id))
    );
-   const [comments, activity, artifacts, attachments] = await Promise.all([
+   const [comments, activity, artifacts, attachments, documentLinks] = await Promise.all([
       ctx.db
          .query('issueComments')
          .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
@@ -864,11 +867,16 @@ export async function removeIssueCompletely(ctx: MutationCtx, issueId: Id<'issue
          .query('issueAttachments')
          .withIndex('by_issue_createdAt', (q) => q.eq('issueId', issueId))
          .collect(),
+      ctx.db
+         .query('documentIssues')
+         .withIndex('by_issue', (q) => q.eq('issueId', issueId))
+         .collect(),
    ]);
    await Promise.all([
       ...comments.map((comment) => ctx.db.delete(comment._id)),
       ...activity.map((event) => ctx.db.delete(event._id)),
       ...artifacts.map((artifact) => ctx.db.delete(artifact._id)),
+      ...documentLinks.map((link) => ctx.db.delete(link._id)),
       ...attachments.map(async (attachment) => {
          await ctx.storage.delete(attachment.storageId);
          await ctx.db.delete(attachment._id);

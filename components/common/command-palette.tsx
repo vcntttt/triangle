@@ -9,6 +9,7 @@ import {
    ArrowLeft,
    Check,
    Clipboard,
+   FileText,
    FlaskConical,
    FolderKanban,
    FolderOpen,
@@ -37,6 +38,7 @@ import {
    issueDetailQuery,
    issuesPageQuery,
 } from '@/src/data/issues';
+import { documentSearchQuery } from '@/src/data/documents';
 import { useLabelOptions } from '@/hooks/use-label-options';
 import { useProjectOptions } from '@/hooks/use-project-options';
 import {
@@ -114,6 +116,10 @@ function CommandPaletteDialog({
       ...globalIssueSearchQuery(query),
       enabled: open && query.trim().length > 0,
    });
+   const documentQuery = useQuery({
+      ...documentSearchQuery(query),
+      enabled: open && query.trim().length > 0,
+   });
    const issueOptionsQuery = useQuery({
       ...issuesPageQuery(),
       enabled: open,
@@ -122,7 +128,15 @@ function CommandPaletteDialog({
 
    const close = () => onOpenChange(false);
    const navigateTo = (
-      to: '/home' | '/issues' | '/my-work' | '/projects' | '/pulse' | '/experiments' | '/settings'
+      to:
+         | '/home'
+         | '/issues'
+         | '/my-work'
+         | '/projects'
+         | '/docs'
+         | '/pulse'
+         | '/experiments'
+         | '/settings'
    ) => {
       close();
       void navigate({ to });
@@ -262,7 +276,7 @@ function CommandPaletteDialog({
                <CommandInput
                   value={query}
                   onValueChange={setQuery}
-                  placeholder="Search commands, issues, or projects..."
+                  placeholder="Search commands, issues, projects, or docs..."
                />
                <CommandList>
                   <CommandEmpty>No results found.</CommandEmpty>
@@ -288,6 +302,11 @@ function CommandPaletteDialog({
                               <FolderKanban className="size-4" />
                               Projects
                               <CommandShortcut>G P</CommandShortcut>
+                           </CommandItem>
+                           <CommandItem onSelect={() => navigateTo('/docs')}>
+                              <FileText className="size-4" />
+                              Docs
+                              <CommandShortcut>G D</CommandShortcut>
                            </CommandItem>
                            <CommandItem onSelect={() => navigateTo('/pulse')}>
                               <Activity className="size-4" />
@@ -419,6 +438,27 @@ function CommandPaletteDialog({
                            >
                               <FolderKanban className="size-4" />
                               <span className="truncate">{project.name}</span>
+                           </CommandItem>
+                        ))}
+                     </CommandGroup>
+                  ) : null}
+                  {query.trim() && documentQuery.data?.length ? (
+                     <CommandGroup heading="Docs">
+                        {documentQuery.data.map((document) => (
+                           <CommandItem
+                              key={document.id}
+                              // The query is part of the value because the match may be in the body.
+                              value={`${document.title} ${query} ${document.id}`}
+                              onSelect={() => {
+                                 close();
+                                 void navigate({
+                                    to: '/docs/$documentId',
+                                    params: { documentId: document.id },
+                                 });
+                              }}
+                           >
+                              <FileText className="size-4" />
+                              <span className="truncate">{document.title}</span>
                            </CommandItem>
                         ))}
                      </CommandGroup>

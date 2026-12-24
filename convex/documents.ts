@@ -1,0 +1,269 @@
+import { v } from 'convex/values';
+import type { Id } from './_generated/dataModel';
+import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import {
+   documentSummary,
+   getDocumentContent,
+   removeDocumentCompletely,
+   saveDocumentContent,
+   summarizeDocument,
+} from './documentRecords';
+
+const MAX_LISTED = 500;
+const MAX_FOUND = 20;
+const EXCERPT_LENGTH = 160;
+
+async function findDocument(ctx: QueryCtx, documentId: string) {
+   const id = ctx.db.normalizeId('documents', documentId);
+   return id ? ctx.db.get(id) : null;
+}
+
+async function loadEditableDocument(ctx: MutationCtx, documentId: string) {
+   const document = await findDocument(ctx, documentId);
+   if (!document) throw new Error('Document not found.');
+   if (document.source === 'repository') {
+      throw new Error('This document belongs to its repository. Change it there.');
+   }
+   return document;
+}
+
+async function resolveProjectId(ctx: MutationCtx, projectId: string | null) {
+   if (projectId === null) return undefined;
+   const id = ctx.db.normalizeId('projects', projectId);
+   if (!id || !(await ctx.db.get(id))) throw new Error('Project not found.');
+   return id;
+}
+
+// Agents and URLs know issues by identifier, the interface by id.
+async function resolveIssueId(ctx: MutationCtx, issue: string) {
+   const id = ctx.db.normalizeId('issues', issue);
+   if (id && (await ctx.db.get(id))) return id;
+   const found = await ctx.db
+      .query('issues')
+      .withIndex('by_identifier', (q) => q.eq('identifier', issue.toUpperCase()))
+      .unique();
+   if (!found) throw new Error('Issue not found.');
+   return found._id;
+}
+
+async function linkIssue(ctx: MutationCtx, documentId: Id<'documents'>, issue: string) {
+   const issueId = await resolveIssueId(ctx, issue);
+   const existing = await ctx.db
+      .query('documentIssues')
+      .withIndex('by_document_issue', (q) => q.eq('documentId', documentId).eq('issueId', issueId))
+      .unique();
+   if (!existing) await ctx.db.insert('documentIssues', { documentId, issueId });
+}
+
+function normalizeTitle(title: string) {
+   const trimmed = title.trim();
+   if (!trimmed) throw new Error('Document title cannot be empty.');
+   return trimmed;
+}
+
+function excerptAround(body: string, search: string) {
+   const text = body
+      .replace(/^\s*(?:#+|>|[-*+])\s+/gm, '')
+      .replace(/[`*]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+   const lower = text.toLowerCase();
+   const position = search
+      .toLowerCase()
+      .split(/\s+/)
+      .map((term) => lower.indexOf(term))
+      .find((index) => index >= 0);
+   const start = Math.max(0, (position ?? 0) - 40);
+   const end = start + EXCERPT_LENGTH;
+   return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+}
+
+// Triangle documents come first by recency; repository documents follow by path.
+export const list = query({
+   args: { projectId: v.optional(v.string()) },
+   returns: v.array(documentSummary),
+   handler: async (ctx, args) => {
+      const projectId = args.projectId ? ctx.db.normalizeId('projects', args.projectId) : undefined;
+      if (projectId === null) return [];
+
+      const bySource = (source: 'triangle' | 'repository') =>
+         (projectId
+            ? ctx.db
+                 .query('documents')
+                 .withIndex('by_project_source_updatedAt', (q) =>
+                    q.eq('projectId', projectId).eq('source', source)
+                 )
+            : ctx.db
+                 .query('documents')
+                 .withIndex('by_source_updatedAt', (q) => q.eq('source', source))
+         )
+            .order('desc')
+            .take(MAX_LISTED);
+
+      const [written, fromRepositories] = await Promise.all([
+         bySource('triangle'),
+         bySource('repository'),
+      ]);
+      const byPath = fromRepositories.toSorted((left, right) =>
+         (left.repositoryFile?.path ?? '').localeCompare(right.repositoryFile?.path ?? '')
+      );
+      return Promise.all([...written, ...byPath].map((item) => summarizeDocument(ctx, item)));
+   },
+});
+
+export const search = query({
+   args: { query: v.string(), projectId: v.optional(v.string()) },
+   returns: v.array(documentSummary.extend({ excerpt: v.string() })),
+   handler: async (ctx, args) => {
+      const text = args.query.trim();
+      if (!text) return [];
+
+      const [byTitle, byBody] = await Promise.all([
+         ctx.db
+            .query('documents')
+            .withSearchIndex('search_title', (q) => q.search('title', text))
+            .take(MAX_FOUND * 2),
+         ctx.db
+            .query('documentContents')
+            .withSearchIndex('search_body', (q) => q.search('body', text))
+            .take(MAX_FOUND * 2),
+      ]);
+      const ids = new Set([
+         ...byTitle.map((document) => document._id),
+         ...byBody.map((content) => content.documentId),
+      ]);
+      const documents = await Promise.all([...ids].map((id) => ctx.db.get(id)));
+      const matches = documents
+         .filter((document) => document !== null)
+         .filter((document) => !args.projectId || document.projectId === args.projectId)
+         .slice(0, MAX_FOUND);
+
+      return Promise.all(
+         matches.map(async (document) => {
+            const [summary, content] = await Promise.all([
+               summarizeDocument(ctx, document),
+               getDocumentContent(ctx, document._id),
+            ]);
+            return { ...summary, excerpt: excerptAround(content?.body ?? '', text) };
+         })
+      );
+   },
+});
+
+export const get = query({
+   args: { documentId: v.string() },
+   returns: v.union(
+      documentSummary.extend({
+         body: v.string(),
+         issues: v.array(
+            v.object({ id: v.id('issues'), identifier: v.string(), title: v.string() })
+         ),
+      }),
+      v.null()
+   ),
+   handler: async (ctx, { documentId }) => {
+      const document = await findDocument(ctx, documentId);
+      if (!document) return null;
+      const [summary, content, links] = await Promise.all([
+         summarizeDocument(ctx, document),
+         getDocumentContent(ctx, document._id),
+         ctx.db
+            .query('documentIssues')
+            .withIndex('by_document_issue', (q) => q.eq('documentId', document._id))
+            .collect(),
+      ]);
+      const issues = await Promise.all(links.map((link) => ctx.db.get(link.issueId)));
+      return {
+         ...summary,
+         body: content?.body ?? '',
+         issues: issues
+            .filter((issue) => issue !== null)
+            .map(({ _id, identifier, title }) => ({ id: _id, identifier, title })),
+      };
+   },
+});
+
+// `issue` links the new document in the same transaction, by id or identifier.
+export const create = mutation({
+   args: {
+      title: v.string(),
+      body: v.string(),
+      projectId: v.optional(v.union(v.string(), v.null())),
+      issue: v.optional(v.string()),
+   },
+   returns: v.id('documents'),
+   handler: async (ctx, input) => {
+      const now = Date.now();
+      const documentId = await ctx.db.insert('documents', {
+         title: normalizeTitle(input.title),
+         source: 'triangle',
+         projectId: await resolveProjectId(ctx, input.projectId ?? null),
+         createdAt: now,
+         updatedAt: now,
+      });
+      await saveDocumentContent(ctx, documentId, input.body);
+      if (input.issue) await linkIssue(ctx, documentId, input.issue);
+      return documentId;
+   },
+});
+
+// Omitted fields keep their value. `expectedUpdatedAt` is the version the writer read: agents and
+// the user edit the same documents, and neither should silently erase the other's changes.
+export const update = mutation({
+   args: {
+      documentId: v.string(),
+      title: v.optional(v.string()),
+      body: v.optional(v.string()),
+      projectId: v.optional(v.union(v.string(), v.null())),
+      expectedUpdatedAt: v.optional(v.number()),
+   },
+   returns: v.null(),
+   handler: async (ctx, input) => {
+      const document = await loadEditableDocument(ctx, input.documentId);
+      if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== document.updatedAt) {
+         throw new Error('This document changed after you opened it. Read it again before saving.');
+      }
+      await ctx.db.patch(document._id, {
+         ...(input.title !== undefined ? { title: normalizeTitle(input.title) } : {}),
+         ...(input.projectId !== undefined
+            ? { projectId: await resolveProjectId(ctx, input.projectId) }
+            : {}),
+         updatedAt: Date.now(),
+      });
+      if (input.body !== undefined) await saveDocumentContent(ctx, document._id, input.body);
+      return null;
+   },
+});
+
+export const remove = mutation({
+   args: { documentId: v.string() },
+   returns: v.null(),
+   handler: async (ctx, { documentId }) => {
+      const document = await loadEditableDocument(ctx, documentId);
+      await removeDocumentCompletely(ctx, document._id);
+      return null;
+   },
+});
+
+// Links belong to Triangle, so repository documents accept them too.
+export const setIssueLink = mutation({
+   args: { documentId: v.string(), issue: v.string(), linked: v.boolean() },
+   returns: v.null(),
+   handler: async (ctx, input) => {
+      const document = await findDocument(ctx, input.documentId);
+      if (!document) throw new Error('Document not found.');
+      if (input.linked) {
+         await linkIssue(ctx, document._id, input.issue);
+         return null;
+      }
+      const issueId = await resolveIssueId(ctx, input.issue);
+      const link = await ctx.db
+         .query('documentIssues')
+         .withIndex('by_document_issue', (q) =>
+            q.eq('documentId', document._id).eq('issueId', issueId)
+         )
+         .unique();
+      if (link) await ctx.db.delete(link._id);
+      return null;
+   },
+});

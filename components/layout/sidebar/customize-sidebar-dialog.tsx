@@ -18,6 +18,7 @@ const sidebarItems = [
    { id: 'issues', name: 'Issues' },
    { id: 'my-work', name: 'My work' },
    { id: 'projects', name: 'Projects' },
+   { id: 'docs', name: 'Docs' },
    { id: 'pulse', name: 'Pulse' },
    { id: 'experiments', name: 'Experiments' },
    { id: 'settings', name: 'Settings' },

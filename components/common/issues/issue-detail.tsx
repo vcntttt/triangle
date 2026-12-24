@@ -40,6 +40,7 @@ import { PrioritySelector } from './priority-selector';
 import { StatusSelector } from './status-selector';
 import { AssigneeUser } from './assignee-user';
 import { IssueAttachments } from './issue-attachments';
+import { IssueDocuments } from './issue-documents';
 import { IssueRowContextMenu } from './issue-context-menu';
 import { IssueDueDatePicker } from './issue-due-date';
 import { useIssuesData } from '@/components/common/issues/issues-data-context';
@@ -920,6 +921,13 @@ export function IssueDetail({
                         </div>
                      )}
                   </div>
+
+                  <IssueDocuments
+                     issueId={presentationIssue.id}
+                     projectId={presentationIssue.project?.id}
+                     documents={issueDetail?.documents ?? []}
+                     artifacts={issueDetail?.artifacts ?? []}
+                  />
 
                   <IssueAttachments
                      attachments={attachments}

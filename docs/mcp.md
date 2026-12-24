@@ -25,9 +25,20 @@ Triangle includes a remote MCP server at `https://triangle.tailf8b14c.ts.net/mcp
 - Issue automations: list, create, edit, enable, disable, and delete.
 - Views: read and change the display and filter preferences of issues and projects, pinned
   projects, and the sidebar. Saved views no longer exist; these preferences are the views.
+- Documents: list, search by title or body, fetch, create, edit, delete, and link to issues.
+- Project repository: connect a GitHub repository so its Markdown appears among the project's
+  documents, or disconnect it.
 - Profile: update the name, avatar, email, and presence.
 
 Uploading issue attachments stays UI-only: it needs a file upload, which MCP clients cannot send.
+
+## Documents
+
+A document has one owner. Triangle owns the ones created or imported here, and they can be edited from the UI or through MCP. GitHub owns the ones read from a connected repository: Triangle shows, searches, and links them, and rejects edits and deletions. Change those files in the repository; Triangle reads it again every hour, or when it is connected again.
+
+To replace the body of an existing document, `triangle_save_document` requires the `updatedAt` value returned by `triangle_get_document`. If the document changed in between, the call fails instead of overwriting the newer text.
+
+Public repositories need no credentials, although GitHub then allows only 60 API requests an hour and each read uses two. Private ones need a GitHub token with read-only access to their contents, stored as `GITHUB_DOCS_TOKEN` in the Convex deployment's environment.
 
 ## Project health
 

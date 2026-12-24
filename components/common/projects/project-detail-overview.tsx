@@ -1,7 +1,7 @@
 import { Link, useRouter } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { FileText, Pencil, Plus } from 'lucide-react';
+import { FileText, Pencil } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,6 +11,7 @@ import { ProjectUpdateMentionText } from '@/components/common/projects/project-u
 import { ProjectIcon } from '@/components/common/projects/project-icon';
 import { ProjectIconPicker } from '@/components/common/projects/project-icon-picker';
 import { ProjectAreasSection } from '@/components/common/projects/project-areas-section';
+import { ProjectDocsTab } from '@/components/common/documents/project-docs-tab';
 import { ProjectIssuesTab } from '@/components/common/projects/project-issues-tab';
 import { PrioritySelector } from '@/components/common/projects/priority-selector';
 import { StatusWithPercent } from '@/components/common/projects/status-with-percent';
@@ -35,6 +36,8 @@ import { DocumentOutline } from '@/components/common/projects/document-outline';
 import { extractMarkdownHeadings } from '@/lib/markdown-outline';
 import { IssueInsightsToggle } from '@/components/common/issues/issue-insights-panel';
 
+export type ProjectTab = 'overview' | 'issues' | 'docs';
+
 const updateDateFormatter = new Intl.DateTimeFormat('en-US');
 
 export function ProjectToolbar({
@@ -44,13 +47,13 @@ export function ProjectToolbar({
 }: {
    title: string;
    project?: ProjectLike;
-   activeTab?: 'overview' | 'issues';
+   activeTab?: ProjectTab;
 }) {
    const showTabs = project && activeTab;
    const showIssueDisplay = activeTab === 'issues';
 
    return (
-      <div className="flex min-h-10 w-full flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5">
+      <div className="flex min-h-10 w-full shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5">
          <div className="flex min-w-0 items-center gap-2">
             <SidebarTrigger className="shrink-0" />
             {project ? (
@@ -106,6 +109,20 @@ export function ProjectToolbar({
                         Issues
                      </Link>
                   </Button>
+                  <Button
+                     asChild
+                     size="sm"
+                     variant={activeTab === 'docs' ? 'secondary' : 'ghost'}
+                     className="h-7 rounded-full px-3"
+                  >
+                     <Link
+                        to="/projects/$projectSlug"
+                        params={{ projectSlug: project.slug }}
+                        search={{ tab: 'docs' }}
+                     >
+                        Docs
+                     </Link>
+                  </Button>
                </div>
             ) : null}
          </div>
@@ -132,7 +149,7 @@ export function ProjectOverview({
    attentionOptions: ProjectOptionLike[];
    areas: ProjectArea[];
    issues: IssueListItem[];
-   activeTab: 'overview' | 'issues';
+   activeTab: ProjectTab;
    selectedIssueIdentifier?: string;
    isConnected: boolean;
 }) {
@@ -308,6 +325,8 @@ export function ProjectOverview({
                   onSelectAdjacentIssue={handleSelectIssue}
                />
             </div>
+         ) : activeTab === 'docs' ? (
+            <ProjectDocsTab projectId={project.id} />
          ) : (
             <div className="mx-auto w-full max-w-6xl px-6 py-10 lg:px-10 lg:py-14">
                <div
@@ -426,13 +445,15 @@ export function ProjectOverview({
 
                         <div className="grid items-center gap-4 md:grid-cols-[116px_minmax(0,1fr)]">
                            <div className="font-medium text-muted-foreground">Resources</div>
-                           <button
-                              type="button"
+                           <Link
+                              to="/projects/$projectSlug"
+                              params={{ projectSlug: project.slug }}
+                              search={{ tab: 'docs' }}
                               className="inline-flex h-6 w-fit items-center gap-2 text-muted-foreground hover:text-foreground"
                            >
-                              <Plus className="size-4" />
-                              Add document or link…
-                           </button>
+                              <FileText className="size-4" />
+                              Documents
+                           </Link>
                         </div>
                      </div>
 

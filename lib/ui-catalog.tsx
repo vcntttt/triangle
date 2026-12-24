@@ -9,6 +9,7 @@ import {
    UserRound,
    Zap,
    BriefcaseBusiness,
+   FileText,
    FlaskConical,
 } from 'lucide-react';
 import type { Health, Issue, Priority, SidebarItem, Status } from '@/lib/models';
@@ -275,6 +276,7 @@ export const workspaceItems: SidebarItem[] = [
    { name: 'Issues', url: '/issues', icon: FolderKanban },
    { name: 'My work', url: '/my-work', icon: BriefcaseBusiness },
    { name: 'Projects', url: '/projects', icon: Box },
+   { name: 'Docs', url: '/docs', icon: FileText },
    { name: 'Pulse', url: '/pulse', icon: Activity },
    { name: 'Experiments', url: '/experiments', icon: FlaskConical },
 ];

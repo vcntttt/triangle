@@ -1,6 +1,7 @@
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { releaseProjectDocuments } from './documentRecords';
 import { listIssueStatusOptions } from './issueStatusOptions';
 import { removeIssueCompletely } from './issues';
 
@@ -1523,6 +1524,7 @@ export const deleteProject = mutation({
 
       await Promise.all(updates.map((update) => ctx.db.delete(update._id)));
       await Promise.all(areas.map((area) => ctx.db.delete(area._id)));
+      await releaseProjectDocuments(ctx, id);
       await ctx.db.delete(id);
 
       return { ok: true };

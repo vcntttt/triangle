@@ -26,6 +26,9 @@ import { Route as OrgIdMembersRouteImport } from './routes/$orgId.members'
 import { Route as OrgIdProjectsRouteImport } from './routes/$orgId.projects'
 import { Route as OrgIdSettingsRouteImport } from './routes/$orgId.settings'
 import { Route as OrgIdTeamsRouteImport } from './routes/$orgId.teams'
+import { Route as DocsIndexRouteImport } from './routes/docs.index'
+import { Route as DocsDocumentIdRouteImport } from './routes/docs.$documentId'
+import { Route as DocsNewRouteImport } from './routes/docs.new'
 import { Route as IssuesIndexRouteImport } from './routes/issues.index'
 import { Route as IssuesIssueIdentifierRouteImport } from './routes/issues.$issueIdentifier'
 import { Route as ProjectsIndexRouteImport } from './routes/projects.index'
@@ -118,6 +121,21 @@ const OrgIdTeamsRoute = OrgIdTeamsRouteImport.update({
   path: '/teams',
   getParentRoute: () => OrgIdRoute,
 } as any)
+const DocsIndexRoute = DocsIndexRouteImport.update({
+  id: '/docs/',
+  path: '/docs/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsDocumentIdRoute = DocsDocumentIdRouteImport.update({
+  id: '/docs/$documentId',
+  path: '/docs/$documentId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsNewRoute = DocsNewRouteImport.update({
+  id: '/docs/new',
+  path: '/docs/new',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const IssuesIndexRoute = IssuesIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -168,8 +186,11 @@ export interface FileRoutesByFullPath {
   '/$orgId/projects': typeof OrgIdProjectsRoute
   '/$orgId/settings': typeof OrgIdSettingsRoute
   '/$orgId/teams': typeof OrgIdTeamsRoute
+  '/docs/$documentId': typeof DocsDocumentIdRoute
+  '/docs/new': typeof DocsNewRoute
   '/issues/$issueIdentifier': typeof IssuesIssueIdentifierRoute
   '/projects/$projectSlug': typeof ProjectsProjectSlugRoute
+  '/docs/': typeof DocsIndexRoute
   '/issues/': typeof IssuesIndexRoute
   '/projects/': typeof ProjectsIndexRoute
   '/$orgId/issues/$issueIdentifier': typeof OrgIdIssuesIssueIdentifierRoute
@@ -191,8 +212,11 @@ export interface FileRoutesByTo {
   '/$orgId/projects': typeof OrgIdProjectsRoute
   '/$orgId/settings': typeof OrgIdSettingsRoute
   '/$orgId/teams': typeof OrgIdTeamsRoute
+  '/docs/$documentId': typeof DocsDocumentIdRoute
+  '/docs/new': typeof DocsNewRoute
   '/issues/$issueIdentifier': typeof IssuesIssueIdentifierRoute
   '/projects/$projectSlug': typeof ProjectsProjectSlugRoute
+  '/docs': typeof DocsIndexRoute
   '/issues': typeof IssuesIndexRoute
   '/projects': typeof ProjectsIndexRoute
   '/$orgId/issues/$issueIdentifier': typeof OrgIdIssuesIssueIdentifierRoute
@@ -217,8 +241,11 @@ export interface FileRoutesById {
   '/$orgId/projects': typeof OrgIdProjectsRoute
   '/$orgId/settings': typeof OrgIdSettingsRoute
   '/$orgId/teams': typeof OrgIdTeamsRoute
+  '/docs/$documentId': typeof DocsDocumentIdRoute
+  '/docs/new': typeof DocsNewRoute
   '/issues/$issueIdentifier': typeof IssuesIssueIdentifierRoute
   '/projects/$projectSlug': typeof ProjectsProjectSlugRoute
+  '/docs/': typeof DocsIndexRoute
   '/issues/': typeof IssuesIndexRoute
   '/projects/': typeof ProjectsIndexRoute
   '/$orgId/issues/$issueIdentifier': typeof OrgIdIssuesIssueIdentifierRoute
@@ -244,8 +271,11 @@ export interface FileRouteTypes {
     | '/$orgId/projects'
     | '/$orgId/settings'
     | '/$orgId/teams'
+    | '/docs/$documentId'
+    | '/docs/new'
     | '/issues/$issueIdentifier'
     | '/projects/$projectSlug'
+    | '/docs/'
     | '/issues/'
     | '/projects/'
     | '/$orgId/issues/$issueIdentifier'
@@ -267,8 +297,11 @@ export interface FileRouteTypes {
     | '/$orgId/projects'
     | '/$orgId/settings'
     | '/$orgId/teams'
+    | '/docs/$documentId'
+    | '/docs/new'
     | '/issues/$issueIdentifier'
     | '/projects/$projectSlug'
+    | '/docs'
     | '/issues'
     | '/projects'
     | '/$orgId/issues/$issueIdentifier'
@@ -292,8 +325,11 @@ export interface FileRouteTypes {
     | '/$orgId/projects'
     | '/$orgId/settings'
     | '/$orgId/teams'
+    | '/docs/$documentId'
+    | '/docs/new'
     | '/issues/$issueIdentifier'
     | '/projects/$projectSlug'
+    | '/docs/'
     | '/issues/'
     | '/projects/'
     | '/$orgId/issues/$issueIdentifier'
@@ -312,6 +348,9 @@ export interface RootRouteChildren {
   ProjectsRoute: typeof ProjectsRouteWithChildren
   PulseRoute: typeof PulseRoute
   SettingsRoute: typeof SettingsRoute
+  DocsDocumentIdRoute: typeof DocsDocumentIdRoute
+  DocsNewRoute: typeof DocsNewRoute
+  DocsIndexRoute: typeof DocsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -435,6 +474,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrgIdTeamsRouteImport
       parentRoute: typeof OrgIdRoute
     }
+    '/docs/': {
+      id: '/docs/'
+      path: '/docs'
+      fullPath: '/docs/'
+      preLoaderRoute: typeof DocsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs/$documentId': {
+      id: '/docs/$documentId'
+      path: '/docs/$documentId'
+      fullPath: '/docs/$documentId'
+      preLoaderRoute: typeof DocsDocumentIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs/new': {
+      id: '/docs/new'
+      path: '/docs/new'
+      fullPath: '/docs/new'
+      preLoaderRoute: typeof DocsNewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/issues/': {
       id: '/issues/'
       path: '/'
@@ -553,6 +613,9 @@ const rootRouteChildren: RootRouteChildren = {
   ProjectsRoute: ProjectsRouteWithChildren,
   PulseRoute: PulseRoute,
   SettingsRoute: SettingsRoute,
+  DocsDocumentIdRoute: DocsDocumentIdRoute,
+  DocsNewRoute: DocsNewRoute,
+  DocsIndexRoute: DocsIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

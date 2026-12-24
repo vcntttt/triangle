@@ -42,6 +42,11 @@ const shortcuts = [
       context: 'Navigation',
    },
    {
+      action: 'Go to Docs',
+      keys: 'G then D',
+      context: 'Navigation',
+   },
+   {
       action: 'Go to Pulse',
       keys: 'G then U',
       context: 'Navigation',

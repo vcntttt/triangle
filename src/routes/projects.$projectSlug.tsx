@@ -6,17 +6,29 @@ import {
    ProjectOverview,
    ProjectToolbar,
 } from '@/components/common/projects/project-detail-overview';
+import { documentListQuery, projectRepositoryQuery } from '@/src/data/documents';
 import { projectDetailQuery } from '@/src/data/projects';
 
 const projectSearchSchema = z.object({
-   tab: z.enum(['overview', 'issues']).optional().catch('overview'),
+   tab: z.enum(['overview', 'issues', 'docs']).optional().catch('overview'),
    issue: z.string().optional(),
 });
 
 export const Route = createFileRoute('/projects/$projectSlug')({
    validateSearch: (search) => projectSearchSchema.parse(search),
-   loader: ({ context, params }) =>
-      context.queryClient.ensureQueryData(projectDetailQuery(params.projectSlug)),
+   loaderDeps: ({ search }) => ({ showsDocs: search.tab === 'docs' }),
+   loader: async ({ context, params, deps }) => {
+      const data = await context.queryClient.ensureQueryData(
+         projectDetailQuery(params.projectSlug)
+      );
+      if (deps.showsDocs && data.project) {
+         await Promise.all([
+            context.queryClient.ensureQueryData(documentListQuery(data.project.id)),
+            context.queryClient.ensureQueryData(projectRepositoryQuery(data.project.id)),
+         ]);
+      }
+      return data;
+   },
    head: ({ loaderData }) => ({
       meta: [
          {

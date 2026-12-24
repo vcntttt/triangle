@@ -12,6 +12,7 @@ const goToRoutes = {
    i: '/issues',
    m: '/my-work',
    p: '/projects',
+   d: '/docs',
    u: '/pulse',
    e: '/experiments',
    s: '/settings',
