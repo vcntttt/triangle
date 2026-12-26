@@ -386,8 +386,37 @@ async function getIssueByIdentifier(ctx: QueryCtx | MutationCtx, issueIdentifier
       .query('issues')
       .withIndex('by_identifier', (q) => q.eq('identifier', issueIdentifier))
       .unique();
-   if (!issue) return null;
+   return issue
+      ? loadIssue(ctx, issue, (child) => ({
+           ...subissueSummary(child),
+           description: toNullable(child.description),
+        }))
+      : null;
+}
 
+function subissueSummary(child: Doc<'issues'>) {
+   return {
+      id: child._id,
+      identifier: child.identifier,
+      title: child.title,
+      status: child.status,
+      priority: child.priority,
+      assigneeId: toNullable(child.assigneeId),
+      rank: child.rank,
+   };
+}
+
+async function reloadIssue(ctx: MutationCtx, id: Id<'issues'>) {
+   const issue = await ctx.db.get(id);
+   return issue ? loadIssue(ctx, issue, subissueSummary, true) : null;
+}
+
+async function loadIssue<T>(
+   ctx: QueryCtx | MutationCtx,
+   issue: Doc<'issues'>,
+   serializeChild: (child: Doc<'issues'>) => T,
+   matchBoardOrder = false
+) {
    const [project, area, parentDoc, labelDocs, subissueDocs, blockedByRelations, blocksRelations] =
       await Promise.all([
          issue.projectId ? ctx.db.get(issue.projectId) : Promise.resolve(null),
@@ -438,17 +467,11 @@ async function getIssueByIdentifier(ctx: QueryCtx | MutationCtx, issueIdentifier
       : null;
 
    const subissues = subissueDocs
-      .toSorted((left, right) => right.rank.localeCompare(left.rank))
-      .map((child) => ({
-         id: child._id,
-         identifier: child.identifier,
-         title: child.title,
-         description: toNullable(child.description),
-         status: child.status,
-         priority: child.priority,
-         assigneeId: toNullable(child.assigneeId),
-         rank: child.rank,
-      }));
+      .toSorted((left, right) => {
+         const rank = right.rank.localeCompare(left.rank);
+         return rank || (matchBoardOrder ? left.createdAt - right.createdAt : 0);
+      })
+      .map(serializeChild);
 
    const blockedBy = blockerDocs
       .filter((doc): doc is Doc<'issues'> => doc !== null)
@@ -480,7 +503,7 @@ async function getIssueByIdentifier(ctx: QueryCtx | MutationCtx, issueIdentifier
 
 // Numbers only move forward: the counter keeps the highest number ever issued for a key,
 // and the scan covers issues created before the counter existed.
-async function createIssueIdentifier(ctx: MutationCtx, identifierKey: string) {
+async function prepareIssueNumbers(ctx: MutationCtx, identifierKey: string) {
    const [counter, issues] = await Promise.all([
       ctx.db
          .query('issueCounters')
@@ -488,33 +511,32 @@ async function createIssueIdentifier(ctx: MutationCtx, identifierKey: string) {
          .unique(),
       ctx.db.query('issues').collect(),
    ]);
-   const projectIssueNumber =
-      issues.reduce((max, issue) => {
-         if (!issue.identifier.startsWith(`${identifierKey}-`)) return max;
-         return Math.max(max, issue.projectIssueNumber ?? 0);
-      }, counter?.lastNumber ?? 0) + 1;
-
-   if (counter) {
-      await ctx.db.patch(counter._id, { lastNumber: projectIssueNumber });
-   } else {
-      await ctx.db.insert('issueCounters', { key: identifierKey, lastNumber: projectIssueNumber });
-   }
+   let lastNumber = issues.reduce((max, issue) => {
+      if (!issue.identifier.startsWith(`${identifierKey}-`)) return max;
+      return Math.max(max, issue.projectIssueNumber ?? 0);
+   }, counter?.lastNumber ?? 0);
+   let counterId = counter?._id;
+   let count = issues.length;
+   let hasRank = issues.some((issue) => issue.rank > '');
 
    return {
-      identifier: `${identifierKey}-${projectIssueNumber}`,
-      projectIssueNumber,
+      async nextIdentifier() {
+         const projectIssueNumber = ++lastNumber;
+         if (counterId) {
+            await ctx.db.patch(counterId, { lastNumber });
+         } else {
+            counterId = await ctx.db.insert('issueCounters', { key: identifierKey, lastNumber });
+         }
+         return { identifier: `${identifierKey}-${projectIssueNumber}`, projectIssueNumber };
+      },
+      nextRank() {
+         const timestamp = Date.now().toString(36);
+         count++;
+         const rank = hasRank ? `${timestamp}-${count}` : timestamp;
+         hasRank = true;
+         return rank;
+      },
    };
-}
-
-async function createIssueRank(ctx: QueryCtx | MutationCtx) {
-   const issues = await ctx.db.query('issues').collect();
-   const latestRank = issues.reduce((max, issue) => (issue.rank > max ? issue.rank : max), '');
-
-   if (!latestRank) {
-      return Date.now().toString(36);
-   }
-
-   return `${Date.now().toString(36)}-${issues.length + 1}`;
 }
 
 async function validateParentAssignment(
@@ -913,10 +935,8 @@ export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInpu
       input.labelIds !== undefined
          ? await findLabelsByIds(ctx, input.labelIds)
          : await findLabelsByNames(ctx, input.labelNames ?? []);
-   const { identifier, projectIssueNumber } = await createIssueIdentifier(
-      ctx,
-      project?.key ?? 'TRI'
-   );
+   const numbers = await prepareIssueNumbers(ctx, project?.key ?? 'TRI');
+   const { identifier, projectIssueNumber } = await numbers.nextIdentifier();
    if (!(await getStatusOption(ctx, input.status))) {
       throw new Error(`Unknown issue status: ${input.status}.`);
    }
@@ -930,7 +950,7 @@ export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInpu
       priority: input.priority,
       environment: input.environment ?? defaultIssueEnvironment,
       assigneeId: input.assigneeId ?? undefined,
-      rank: input.rank ?? (await createIssueRank(ctx)),
+      rank: input.rank ?? numbers.nextRank(),
       estimatedHours:
          input.estimatedHours === undefined || input.estimatedHours === null
             ? undefined
@@ -977,7 +997,7 @@ export const create = mutation({
    },
    handler: async (ctx, input) => {
       const { id: issueId } = await createIssueRecord(ctx, input);
-      const createdIssue = (await listIssues(ctx)).find((issue) => issue.id === issueId);
+      const createdIssue = await reloadIssue(ctx, issueId);
       if (!createdIssue) {
          throw new Error('Created issue could not be reloaded.');
       }
@@ -1010,12 +1030,11 @@ export const createWithSubissues = mutation({
          findProjectById(ctx, input.projectId),
          findLabelsByIds(ctx, input.labelIds ?? []),
       ]);
-      const [area, issueIdentifier, rank] = await Promise.all([
+      const [area, numbers] = await Promise.all([
          findProjectAreaById(ctx, input.areaId, project?._id),
-         createIssueIdentifier(ctx, project?.key ?? 'TRI'),
-         createIssueRank(ctx),
+         prepareIssueNumbers(ctx, project?.key ?? 'TRI'),
       ]);
-      const { identifier, projectIssueNumber } = issueIdentifier;
+      const { identifier, projectIssueNumber } = await numbers.nextIdentifier();
       if (!(await getStatusOption(ctx, input.status))) {
          throw new Error(`Unknown issue status: ${input.status}.`);
       }
@@ -1029,7 +1048,7 @@ export const createWithSubissues = mutation({
          priority: input.priority,
          environment: input.environment ?? defaultIssueEnvironment,
          assigneeId: input.assigneeId ?? undefined,
-         rank,
+         rank: numbers.nextRank(),
          estimatedHours:
             input.estimatedHours === undefined || input.estimatedHours === null
                ? undefined
@@ -1059,7 +1078,7 @@ export const createWithSubissues = mutation({
             continue;
          }
 
-         const childIdentifier = await createIssueIdentifier(ctx, project?.key ?? 'TRI');
+         const childIdentifier = await numbers.nextIdentifier();
          const childIssueId = await ctx.db.insert('issues', {
             identifier: childIdentifier.identifier,
             projectIssueNumber: childIdentifier.projectIssueNumber,
@@ -1069,7 +1088,7 @@ export const createWithSubissues = mutation({
             priority: input.priority,
             environment: input.environment ?? defaultIssueEnvironment,
             assigneeId: input.assigneeId ?? undefined,
-            rank: await createIssueRank(ctx),
+            rank: numbers.nextRank(),
             estimatedHours: undefined,
             dueDate: undefined,
             projectId: project?._id,
@@ -1087,7 +1106,7 @@ export const createWithSubissues = mutation({
          });
       }
 
-      const createdIssue = (await listIssues(ctx)).find((issue) => issue.id === issueId);
+      const createdIssue = await reloadIssue(ctx, issueId);
       if (!createdIssue) {
          throw new Error('Created issue could not be reloaded.');
       }
@@ -1144,9 +1163,8 @@ export const update = mutation({
       const projectChanged =
          (input.projectId !== undefined || input.projectName !== undefined) &&
          issue.projectId !== nextProjectId;
-      const renumberedIdentifier = projectChanged
-         ? await createIssueIdentifier(ctx, project?.key ?? 'TRI')
-         : null;
+      const numbers = projectChanged ? await prepareIssueNumbers(ctx, project?.key ?? 'TRI') : null;
+      const renumberedIdentifier = await numbers?.nextIdentifier();
 
       if (input.parentIssueId !== undefined) {
          await validateParentAssignment(
@@ -1283,10 +1301,7 @@ export const update = mutation({
             });
          }
       }
-      if (
-         (input.projectId !== undefined || input.projectName !== undefined) &&
-         issue.projectId !== nextProjectId
-      ) {
+      if (numbers) {
          const previousProject = issue.projectId ? await ctx.db.get(issue.projectId) : null;
          await recordIssueActivity(ctx, {
             issueId: id,
@@ -1305,7 +1320,7 @@ export const update = mutation({
          for (const child of children) {
             if (child.projectId === nextProjectId) continue;
             const childPreviousProject = child.projectId ? await ctx.db.get(child.projectId) : null;
-            const childIdentifier = await createIssueIdentifier(ctx, project?.key ?? 'TRI');
+            const childIdentifier = await numbers.nextIdentifier();
             await ctx.db.patch(child._id, {
                projectId: nextProjectId,
                areaId: undefined,
@@ -1379,7 +1394,7 @@ export const update = mutation({
          }
       }
 
-      return (await listIssues(ctx)).find((item) => item.id === id) ?? null;
+      return reloadIssue(ctx, id);
    },
 });
 
@@ -1436,7 +1451,7 @@ export const setStatus = mutation({
          }
       }
 
-      return (await listIssues(ctx)).find((item) => item.id === id) ?? null;
+      return reloadIssue(ctx, id);
    },
 });
 
@@ -1452,7 +1467,7 @@ export const close = mutation({
       await transitionIssueStatus(ctx, issue, 'completed', now, {
          patch: { resolution: normalizedResolution, resolvedAt: now },
       });
-      return (await listIssues(ctx)).find((item) => item.id === id) ?? null;
+      return reloadIssue(ctx, id);
    },
 });
 
@@ -1460,14 +1475,14 @@ export const assign = mutation({
    args: { issueId: v.string(), assigneeId: v.union(v.string(), v.null()) },
    handler: async (ctx, { issueId, assigneeId }) => {
       const id = issueId as Id<'issues'>;
-      if (!(await ctx.db.get(id))) throw new Error('Issue not found.');
+      const issue = await ctx.db.get(id);
+      if (!issue) throw new Error('Issue not found.');
       if (assigneeId !== null && assigneeId !== 'me') {
          throw new Error('Triangle is personal; the only assignable user ID is me.');
       }
       const now = Date.now();
-      const issue = await ctx.db.get(id);
       await ctx.db.patch(id, { assigneeId: assigneeId ?? undefined, updatedAt: now });
-      if (issue && issue.assigneeId !== (assigneeId ?? undefined)) {
+      if (issue.assigneeId !== (assigneeId ?? undefined)) {
          await recordIssueActivity(ctx, {
             issueId: id,
             type: 'assignee_changed',
@@ -1477,7 +1492,7 @@ export const assign = mutation({
             createdAt: now,
          });
       }
-      return (await listIssues(ctx)).find((item) => item.id === id) ?? null;
+      return reloadIssue(ctx, id);
    },
 });
 
@@ -1485,16 +1500,16 @@ export const claim = mutation({
    args: { issueId: v.string() },
    handler: async (ctx, { issueId }) => {
       const id = issueId as Id<'issues'>;
-      if (!(await ctx.db.get(id))) throw new Error('Issue not found.');
+      const issue = await ctx.db.get(id);
+      if (!issue) throw new Error('Issue not found.');
       const profile = await ctx.db
          .query('viewerProfiles')
          .withIndex('by_singletonKey', (q) => q.eq('singletonKey', 'me'))
          .unique();
       const assigneeId = profile?.singletonKey ?? 'me';
       const now = Date.now();
-      const issue = await ctx.db.get(id);
       await ctx.db.patch(id, { assigneeId, updatedAt: now });
-      if (issue && issue.assigneeId !== assigneeId) {
+      if (issue.assigneeId !== assigneeId) {
          await recordIssueActivity(ctx, {
             issueId: id,
             type: 'assignee_changed',
@@ -1504,7 +1519,7 @@ export const claim = mutation({
             createdAt: now,
          });
       }
-      return (await listIssues(ctx)).find((item) => item.id === id) ?? null;
+      return reloadIssue(ctx, id);
    },
 });
 
@@ -1725,7 +1740,7 @@ export const archive = mutation({
 
       await transitionIssueStatus(ctx, issue, 'archived', Date.now(), { validate: false });
 
-      return (await listIssues(ctx)).find((item) => item.id === id) ?? null;
+      return reloadIssue(ctx, id);
    },
 });
 
@@ -1761,7 +1776,7 @@ export const setParent = mutation({
          });
       }
 
-      return (await listIssues(ctx)).find((item) => item.id === id) ?? null;
+      return reloadIssue(ctx, id);
    },
 });
 
