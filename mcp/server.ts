@@ -238,7 +238,7 @@ export function createTriangleMcpServer(
       {
          title: 'Get Triangle execution path',
          description:
-            "Start here whenever you examine or work on one or more issues. Treat objectiveIdentifiers as this agent's ephemeral goals. Returns every transitive prerequisite, ready work, direct blockers, essential issue context, and parallel execution stages without reading or changing the user's personal graph objectives or any database record.",
+            "Start here whenever you examine or work on one or more issues. Treat objectiveIdentifiers as this agent's ephemeral goals. Returns every transitive prerequisite, ready work, direct blockers, the description of each objective, and parallel execution stages without reading or changing the user's personal graph objectives or any database record.",
          inputSchema: {
             objectiveIdentifiers: z
                .array(z.string().min(1))
@@ -253,9 +253,21 @@ export function createTriangleMcpServer(
       },
       ({ objectiveIdentifiers, includeCompleted }) =>
          run(async () => {
-            const page = await convex.query(api.issues.page, {});
+            // Lists omit descriptions, so only the objectives bring theirs.
+            const [page, ...objectives] = await Promise.all([
+               convex.query(api.issues.page, {}),
+               ...objectiveIdentifiers.map((issueIdentifier) =>
+                  convex.query(api.issues.detail, { issueIdentifier })
+               ),
+            ]);
+            const descriptions = new Map(
+               objectives.map((objective) => [objective?.id, objective?.description ?? null])
+            );
             return createExecutionPath(
-               page.issues,
+               page.issues.map((issue) => ({
+                  ...issue,
+                  description: descriptions.get(issue.id) ?? null,
+               })),
                page.statusOptions,
                objectiveIdentifiers,
                includeCompleted

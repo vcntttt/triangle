@@ -298,17 +298,21 @@ export function IssueDetail({
       () => getIssueById(issueId) ?? initialIssue ?? null,
       [getIssueById, issueId, initialIssue]
    );
-   const presentationDescription = presentationIssue?.description ?? '';
+   // Issue lists omit descriptions, so the detail query is the only source. Undefined means it is
+   // still loading: editing then would overwrite the stored text.
+   const { data: issueDetail } = useQuery({
+      ...issueDetailQuery(presentationIssue?.identifier ?? ''),
+      enabled: Boolean(presentationIssue),
+   });
+   const descriptionLoaded = issueDetail !== undefined;
+   const presentationDescription = issueDetail?.description ?? '';
    const createdAtLabel = presentationIssue
       ? format(new Date(presentationIssue.createdAt), 'MMM dd, yyyy')
       : '';
    const [editingTitle, setEditingTitle] = useState(false);
    const [editingDescription, setEditingDescription] = useState(false);
    const [title, setTitle] = useFieldDraft(presentationIssue?.title ?? '', editingTitle);
-   const [description, setDescription] = useFieldDraft(
-      presentationIssue?.description ?? '',
-      editingDescription
-   );
+   const [description, setDescription] = useFieldDraft(presentationDescription, editingDescription);
    const [subissueComposerOpen, setSubissueComposerOpen] = useState(false);
    const [newSubissueTitle, setNewSubissueTitle] = useState('');
    const [newSubissueDescription, setNewSubissueDescription] = useState('');
@@ -320,11 +324,6 @@ export function IssueDetail({
    const [draggingFiles, setDraggingFiles] = useState(false);
    const attachmentInputRef = useRef<HTMLInputElement | null>(null);
 
-   const issueDetailIdentifier = presentationIssue?.identifier ?? '';
-   const { data: issueDetail } = useQuery({
-      ...issueDetailQuery(issueDetailIdentifier),
-      enabled: Boolean(issueDetailIdentifier),
-   });
    const comments = issueDetail?.comments ?? [];
    const activity = issueDetail?.activity ?? [];
    const attachments = issueDetail?.attachments ?? [];
@@ -363,7 +362,7 @@ export function IssueDetail({
    }, [labelOptions, presentationIssue, projectOptions, title, issueId, updateIssueContent]);
 
    useEffect(() => {
-      if (!presentationIssue) return;
+      if (!descriptionLoaded) return;
       const trimmed = description.trim();
       if (trimmed === presentationDescription.trim()) return;
 
@@ -372,7 +371,7 @@ export function IssueDetail({
       }, 1000);
 
       return () => clearTimeout(timeout);
-   }, [description, issueId, presentationDescription, presentationIssue, updateIssueContent]);
+   }, [description, descriptionLoaded, issueId, presentationDescription, updateIssueContent]);
 
    if (!presentationIssue) {
       return (
@@ -403,9 +402,8 @@ export function IssueDetail({
 
    const persistDescription = () => {
       const nextDescription = description.trim();
-      const normalizedCurrentDescription = presentationIssue.description.trim();
 
-      if (nextDescription === normalizedCurrentDescription) {
+      if (!descriptionLoaded || nextDescription === presentationDescription.trim()) {
          return;
       }
 
@@ -877,7 +875,9 @@ export function IssueDetail({
                      <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
                         <span>Description</span>
                      </div>
-                     {editingDescription ? (
+                     {!descriptionLoaded ? (
+                        <div className="min-h-[156px]" aria-busy="true" />
+                     ) : editingDescription ? (
                         <Textarea
                            autoFocus
                            value={description}
