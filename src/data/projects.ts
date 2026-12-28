@@ -1,6 +1,11 @@
 import { convexQuery } from '@convex-dev/react-query';
+import { queryOptions } from '@tanstack/react-query';
+import type { FunctionReturnType } from 'convex/server';
 import { useMutation } from 'convex/react';
 import { api } from '@convex/_generated/api';
+import { hydrateIssueList } from '@/lib/issue-wire';
+
+type ProjectDetailWire = FunctionReturnType<typeof api.projects.detail>;
 
 export function projectsPageQuery() {
    return convexQuery(api.projects.page, {});
@@ -23,7 +28,13 @@ export function projectAttentionListQuery() {
 }
 
 export function projectDetailQuery(projectSlug: string) {
-   return convexQuery(api.projects.detail, { projectSlug });
+   return queryOptions({
+      ...convexQuery(api.projects.detail, { projectSlug }),
+      select: (data: ProjectDetailWire) => ({
+         ...data,
+         issues: hydrateIssueList(data.issuesBundle),
+      }),
+   });
 }
 
 export function projectAreasQuery(projectId: string) {

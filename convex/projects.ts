@@ -3,7 +3,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { releaseProjectDocuments } from './documentRecords';
 import { listIssueStatusOptions } from './issueStatusOptions';
-import { removeIssueCompletely } from './issues';
+import { listIssuesNormalized, removeIssueCompletely } from './issues';
 
 type ProjectHealth = 'no-update' | 'off-track' | 'on-track' | 'at-risk';
 type ProjectSource = 'internal' | 'external';
@@ -67,7 +67,6 @@ const projectSourceValues = ['internal', 'external'] as const;
 
 const nowIso = (value: number) => new Date(value).toISOString();
 const toNullable = <T>(value: T | undefined): T | null => value ?? null;
-const defaultIssueEnvironment = 'development' as const;
 
 function toOptionId(value: string): string {
    return value
@@ -244,199 +243,6 @@ function serializeProjectArea(area: Doc<'projectAreas'>) {
       createdAt: nowIso(area.createdAt),
       updatedAt: nowIso(area.updatedAt),
    };
-}
-
-function serializeProjectForIssue(project: Doc<'projects'>) {
-   return {
-      id: project._id,
-      name: project.name,
-      slug: project.slug,
-      key: project.key,
-      iconType: project.iconType,
-      iconValue: project.iconValue,
-      status: project.status,
-      subtitle: null,
-      description: null,
-      source: toProjectSource(project.source),
-      externalUrl: toNullable(project.externalUrl),
-      targetDate: project.targetDate ? nowIso(project.targetDate) : null,
-      createdAt: nowIso(project.createdAt),
-      updatedAt: nowIso(project.updatedAt),
-   };
-}
-
-function serializeIssueBase(
-   issue: Doc<'issues'>,
-   project: Doc<'projects'> | undefined,
-   labelLookup: Map<Id<'labels'>, Doc<'labels'>>,
-   areaLookup: Map<Id<'projectAreas'>, Doc<'projectAreas'>>
-) {
-   const area = issue.areaId ? areaLookup.get(issue.areaId) : undefined;
-
-   return {
-      id: issue._id,
-      identifier: issue.identifier,
-      title: issue.title,
-      description: null,
-      status: issue.status,
-      priority: issue.priority,
-      environment: issue.environment ?? defaultIssueEnvironment,
-      assigneeId: toNullable(issue.assigneeId),
-      humanAction: toNullable(issue.humanAction),
-      rank: issue.rank,
-      estimatedHours: toNullable(issue.estimatedHours),
-      dueDate: issue.dueDate ? nowIso(issue.dueDate) : null,
-      createdAt: nowIso(issue.createdAt),
-      updatedAt: nowIso(issue.updatedAt),
-      parentIssueId: toNullable(issue.parentIssueId),
-      project: project ? serializeProjectForIssue(project) : null,
-      area: area ? serializeProjectArea(area) : null,
-      labels: issue.labelIds.flatMap((labelId) => {
-         const label = labelLookup.get(labelId);
-         return label
-            ? [
-                 {
-                    id: label._id,
-                    name: label.name,
-                    color: label.color,
-                 },
-              ]
-            : [];
-      }),
-   };
-}
-
-async function listProjectIssues(ctx: QueryCtx, projectId: Id<'projects'>) {
-   const [issues, project, labels, areas, relations] = await Promise.all([
-      ctx.db
-         .query('issues')
-         .withIndex('by_project', (q) => q.eq('projectId', projectId))
-         .collect(),
-      ctx.db.get(projectId),
-      ctx.db.query('labels').collect(),
-      ctx.db
-         .query('projectAreas')
-         .withIndex('by_project_position', (q) => q.eq('projectId', projectId))
-         .collect(),
-      ctx.db.query('issueRelations').collect(),
-   ]);
-   const issueLookup = new Map<Id<'issues'>, Doc<'issues'>>(
-      issues.map((issue) => [issue._id, issue])
-   );
-   const projectLookup = new Map<Id<'projects'>, Doc<'projects'>>(
-      project ? [[project._id, project]] : []
-   );
-   const labelLookup = new Map(labels.map((label) => [label._id, label]));
-   const areaLookup = new Map(areas.map((area) => [area._id, area]));
-   const issuesMap = new Map<
-      Id<'issues'>,
-      ReturnType<typeof serializeIssueBase> & {
-         parentIssue: { id: string; identifier: string; title: string } | null;
-         subissues: Array<{
-            id: string;
-            identifier: string;
-            title: string;
-            status: string;
-            priority: string;
-            assigneeId: string | null;
-            rank: string;
-         }>;
-         blockedBy: Array<{ id: string; identifier: string; title: string; status: string }>;
-         blocks: Array<{ id: string; identifier: string; title: string; status: string }>;
-      }
-   >();
-
-   for (const issue of issues.toSorted((left, right) => {
-      const rankCompare = left.rank.localeCompare(right.rank);
-      return rankCompare === 0 ? left.createdAt - right.createdAt : rankCompare;
-   })) {
-      issuesMap.set(issue._id, {
-         ...serializeIssueBase(issue, projectLookup.get(issue.projectId!), labelLookup, areaLookup),
-         parentIssue: null,
-         subissues: [],
-         blockedBy: [],
-         blocks: [],
-      });
-   }
-
-   const missingRelationIds = new Set<Id<'issues'>>();
-   for (const relation of relations) {
-      if (issuesMap.has(relation.blockedIssueId) && !issueLookup.has(relation.blockerIssueId)) {
-         missingRelationIds.add(relation.blockerIssueId);
-      }
-      if (issuesMap.has(relation.blockerIssueId) && !issueLookup.has(relation.blockedIssueId)) {
-         missingRelationIds.add(relation.blockedIssueId);
-      }
-   }
-   if (missingRelationIds.size > 0) {
-      const extraIssues = await Promise.all(Array.from(missingRelationIds, (id) => ctx.db.get(id)));
-      for (const extra of extraIssues) {
-         if (extra) issueLookup.set(extra._id, extra);
-      }
-   }
-
-   for (const relation of relations) {
-      const blockerInProject = issuesMap.get(relation.blockerIssueId);
-      const blockedInProject = issuesMap.get(relation.blockedIssueId);
-
-      if (blockedInProject) {
-         const blocker = issueLookup.get(relation.blockerIssueId);
-         if (blocker) {
-            blockedInProject.blockedBy.push({
-               id: blocker._id,
-               identifier: blocker.identifier,
-               title: blocker.title,
-               status: blocker.status,
-            });
-         }
-      }
-
-      if (blockerInProject) {
-         const blocked = issueLookup.get(relation.blockedIssueId);
-         if (blocked) {
-            blockerInProject.blocks.push({
-               id: blocked._id,
-               identifier: blocked.identifier,
-               title: blocked.title,
-               status: blocked.status,
-            });
-         }
-      }
-   }
-
-   for (const issue of issuesMap.values()) {
-      if (!issue.parentIssueId) {
-         continue;
-      }
-
-      const parentIssue = issuesMap.get(issue.parentIssueId as Id<'issues'>);
-      if (!parentIssue) {
-         issue.parentIssueId = null;
-         continue;
-      }
-
-      issue.parentIssue = {
-         id: parentIssue.id,
-         identifier: parentIssue.identifier,
-         title: parentIssue.title,
-      };
-
-      parentIssue.subissues.push({
-         id: issue.id,
-         identifier: issue.identifier,
-         title: issue.title,
-         status: issue.status,
-         priority: issue.priority,
-         assigneeId: issue.assigneeId,
-         rank: issue.rank,
-      });
-   }
-
-   for (const issue of issuesMap.values()) {
-      issue.subissues.sort((left, right) => right.rank.localeCompare(left.rank));
-   }
-
-   return Array.from(issuesMap.values());
 }
 
 function serializeOption(
@@ -786,6 +592,15 @@ export const bySlug = query({
    },
 });
 
+const emptyIssueBundle = {
+   issues: [],
+   projects: [],
+   areas: [],
+   labels: [],
+   relations: [] as Array<[string, string]>,
+   externalIssues: [],
+};
+
 export const detail = query({
    args: { projectSlug: v.string() },
    handler: async (ctx, { projectSlug }) => {
@@ -797,13 +612,13 @@ export const detail = query({
             listIssueStatusOptions(ctx),
             findProjectBySlugOrId(ctx, projectSlug),
          ]);
-      const [latestUpdate, areas, issues] = project
+      const [latestUpdate, areas, issuesBundle] = project
          ? await Promise.all([
               getLatestProjectUpdate(ctx, project._id),
               listProjectAreas(ctx, project._id),
-              listProjectIssues(ctx, project._id),
+              listIssuesNormalized(ctx, project._id),
            ])
-         : [null, [], []];
+         : [null, [], emptyIssueBundle];
 
       return {
          project: project ? await serializeProject(ctx, project, latestUpdate) : null,
@@ -812,7 +627,7 @@ export const detail = query({
          priorityOptions,
          attentionOptions,
          areas,
-         issues,
+         issuesBundle,
          databaseError: null,
          isConnected: true,
       };

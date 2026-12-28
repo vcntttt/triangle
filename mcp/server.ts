@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { api } from '../convex/_generated/api';
 import type { Id } from '../convex/_generated/dataModel';
 import { normalizeInlineToken } from '../lib/issue-inline-tokens';
+import { hydrateIssueList } from '../lib/issue-wire';
 import { isResolvedIssueStatus } from '../lib/issue-status';
 import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
 import { createExecutionPath } from './execution-path';
@@ -328,11 +329,11 @@ export function createTriangleMcpServer(
                   convex.query(api.issues.detail, { issueIdentifier })
                ),
             ]);
-            const descriptions = new Map(
+            const descriptions = new Map<string | undefined, string | null>(
                objectives.map((objective) => [objective?.id, objective?.description ?? null])
             );
             return createExecutionPath(
-               page.issues.map((issue) => ({
+               hydrateIssueList(page).map((issue) => ({
                   ...issue,
                   description: descriptions.get(issue.id) ?? null,
                })),

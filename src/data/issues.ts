@@ -1,21 +1,39 @@
 import { convexQuery } from '@convex-dev/react-query';
+import { queryOptions } from '@tanstack/react-query';
+import type { FunctionReturnType } from 'convex/server';
 import { useMutation } from 'convex/react';
 import { api } from '@convex/_generated/api';
 import type { Id } from '@convex/_generated/dataModel';
+import { hydrateIssueList } from '@/lib/issue-wire';
 import { asConvexId } from './id-guard';
 
 export interface IssuesPageArgs {
    projectId?: Id<'projects'> | string | null;
 }
 
+type IssuesPageWire = FunctionReturnType<typeof api.issues.page>;
+type MyWorkWire = FunctionReturnType<typeof api.issues.myWork>;
+
 export function issuesPageQuery(args: IssuesPageArgs = {}) {
-   return convexQuery(api.issues.page, {
-      projectId: asConvexId(args.projectId ?? undefined),
+   return queryOptions({
+      ...convexQuery(api.issues.page, {
+         projectId: asConvexId(args.projectId ?? undefined),
+      }),
+      select: (data: IssuesPageWire) => ({
+         ...data,
+         issues: hydrateIssueList(data),
+      }),
    });
 }
 
 export function myWorkQuery(tab: 'assigned' | 'activity') {
-   return convexQuery(api.issues.myWork, { tab });
+   return queryOptions({
+      ...convexQuery(api.issues.myWork, { tab }),
+      select: (data: MyWorkWire) => ({
+         ...data,
+         issues: hydrateIssueList(data),
+      }),
+   });
 }
 
 export function globalIssueSearchQuery(query: string) {
