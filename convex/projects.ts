@@ -3,7 +3,8 @@ import type { Doc, Id } from './_generated/dataModel';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { releaseProjectDocuments } from './documentRecords';
 import { listIssueStatusOptions } from './issueStatusOptions';
-import { removeIssueCompletely } from './issues';
+import { removeIssueCompletely, summarizeIssues } from './issues';
+import { isResolvedIssueStatus } from '../lib/issue-status';
 
 type ProjectHealth = 'no-update' | 'off-track' | 'on-track' | 'at-risk';
 type ProjectSource = 'internal' | 'external';
@@ -535,16 +536,38 @@ async function getProjectById(ctx: QueryCtx | MutationCtx, projectId: Id<'projec
 }
 
 async function findProjectBySlugOrId(ctx: QueryCtx, slugOrId: string) {
+   const trimmed = slugOrId.trim();
+   const lower = trimmed.toLowerCase();
    const bySlug = await ctx.db
       .query('projects')
-      .withIndex('by_slug', (q) => q.eq('slug', slugOrId))
+      .withIndex('by_slug', (q) => q.eq('slug', lower))
       .unique();
 
    if (bySlug) {
       return bySlug;
    }
 
-   return ctx.db.get(slugOrId as Id<'projects'>);
+   const byKey = await ctx.db
+      .query('projects')
+      .withIndex('by_key', (q) => q.eq('key', trimmed.toUpperCase()))
+      .unique();
+   if (byKey) {
+      return byKey;
+   }
+
+   const normalized = ctx.db.normalizeId ? ctx.db.normalizeId('projects', trimmed) : null;
+   if (normalized) {
+      const byId = await ctx.db.get(normalized);
+      if (byId) return byId;
+   }
+
+   if (!ctx.db.normalizeId) {
+      const byId = await ctx.db.get(trimmed as Id<'projects'>);
+      if (byId) return byId;
+   }
+
+   const all = await ctx.db.query('projects').collect();
+   return all.find((project) => project.name.toLowerCase() === lower) ?? null;
 }
 
 async function findOptionById(ctx: QueryCtx | MutationCtx, table: ProjectOptionTable, id: string) {
@@ -760,6 +783,227 @@ export const page = query({
          attentionOptions,
          databaseError: null,
          isConnected: true,
+      };
+   },
+});
+
+// Single-query workspace snapshot for MCP agents (replaces 15 HTTP round-trips).
+export const workspaceSnapshot = query({
+   args: {},
+   handler: async (ctx) => {
+      const [
+         projects,
+         allAreas,
+         labels,
+         issueStatuses,
+         projectStatuses,
+         projectPriorities,
+         projectAttentions,
+      ] = await Promise.all([
+         ctx.db.query('projects').withIndex('by_updatedAt').order('desc').collect(),
+         ctx.db.query('projectAreas').collect(),
+         ctx.db.query('labels').collect(),
+         listIssueStatusOptions(ctx),
+         listOptions(ctx, 'projectStatuses'),
+         listOptions(ctx, 'projectPriorities'),
+         listOptions(ctx, 'projectAttentions'),
+      ]);
+      const latestUpdates = await Promise.all(
+         projects.map((project) => getLatestProjectUpdate(ctx, project._id))
+      );
+      const areasByProject = new Map<Id<'projects'>, string[]>();
+      for (const area of allAreas.toSorted(
+         (left, right) => left.position - right.position || left.name.localeCompare(right.name)
+      )) {
+         const list = areasByProject.get(area.projectId) ?? [];
+         list.push(area.name);
+         areasByProject.set(area.projectId, list);
+      }
+
+      return {
+         issueStatuses: issueStatuses.map(({ id, type }) => ({ id, type })),
+         projectStatuses: projectStatuses.map(({ id }) => id),
+         projectPriorities: projectPriorities.map(({ id }) => id),
+         projectAttentions: projectAttentions.map(({ id, updateCadenceDays }) => ({
+            id,
+            updateCadenceDays: updateCadenceDays ?? null,
+         })),
+         labels: labels.map((label) => label.name).toSorted((a, b) => a.localeCompare(b)),
+         projects: projects.map((project, index) => {
+            const latestUpdate = latestUpdates[index] ?? null;
+            return {
+               id: project._id,
+               slug: project.slug,
+               key: project.key,
+               name: project.name,
+               status: project.status,
+               priority: project.priority,
+               attention: getProjectAttentionId(project),
+               health: toProjectHealth(project.health ?? latestUpdate?.health ?? 'no-update'),
+               healthSetAt: project.healthSetAt
+                  ? nowIso(project.healthSetAt)
+                  : latestUpdate
+                    ? nowIso(latestUpdate.createdAt)
+                    : null,
+               targetDate: project.targetDate ? nowIso(project.targetDate) : null,
+               areas: areasByProject.get(project._id) ?? [],
+               latestUpdate: latestUpdate
+                  ? {
+                       health: toProjectHealth(latestUpdate.health),
+                       body: latestUpdate.body,
+                       createdAt: nowIso(latestUpdate.createdAt),
+                    }
+                  : null,
+            };
+         }),
+      };
+   },
+});
+
+// Active-first and incremental (`since`) project view for MCP agents.
+export const agentView = query({
+   args: {
+      projectSlug: v.string(),
+      includeBacklog: v.optional(v.boolean()),
+      includeClosed: v.optional(v.boolean()),
+      since: v.optional(v.union(v.number(), v.string())),
+   },
+   handler: async (ctx, { projectSlug, includeBacklog = false, includeClosed = false, since }) => {
+      const [attentionOptions, project] = await Promise.all([
+         listOptions(ctx, 'projectAttentions'),
+         findProjectBySlugOrId(ctx, projectSlug),
+      ]);
+      if (!project) return null;
+
+      const [latestUpdate, areas, rawIssues] = await Promise.all([
+         getLatestProjectUpdate(ctx, project._id),
+         ctx.db
+            .query('projectAreas')
+            .withIndex('by_project_position', (q) => q.eq('projectId', project._id))
+            .collect(),
+         ctx.db
+            .query('issues')
+            .withIndex('by_project', (q) => q.eq('projectId', project._id))
+            .collect(),
+      ]);
+
+      const counts: Record<string, number> = {};
+      let maxUpdatedAt = Math.max(project.updatedAt, latestUpdate?.updatedAt ?? 0);
+      for (const area of areas) {
+         if (area.updatedAt > maxUpdatedAt) maxUpdatedAt = area.updatedAt;
+      }
+      for (const issue of rawIssues) {
+         counts[issue.status] = (counts[issue.status] ?? 0) + 1;
+         if (issue.updatedAt > maxUpdatedAt) maxUpdatedAt = issue.updatedAt;
+      }
+
+      const areaNames = areas
+         .toSorted(
+            (left, right) => left.position - right.position || left.name.localeCompare(right.name)
+         )
+         .map((area) => area.name);
+
+      const slimProject = {
+         id: project._id,
+         slug: project.slug,
+         key: project.key,
+         name: project.name,
+         status: project.status,
+         priority: project.priority,
+         attention: getProjectAttentionId(project),
+         health: toProjectHealth(project.health ?? latestUpdate?.health ?? 'no-update'),
+         healthSetAt: project.healthSetAt
+            ? nowIso(project.healthSetAt)
+            : latestUpdate
+              ? nowIso(latestUpdate.createdAt)
+              : null,
+         targetDate: project.targetDate ? nowIso(project.targetDate) : null,
+         latestUpdate: latestUpdate
+            ? {
+                 health: toProjectHealth(latestUpdate.health),
+                 body: latestUpdate.body,
+                 createdAt: nowIso(latestUpdate.createdAt),
+              }
+            : null,
+      };
+
+      const sinceMs =
+         since === undefined
+            ? undefined
+            : typeof since === 'number'
+              ? since
+              : new Date(since).getTime();
+      if (sinceMs !== undefined && Number.isNaN(sinceMs)) {
+         throw new Error('since must be a revision number (epoch ms) or ISO 8601 timestamp.');
+      }
+
+      if (sinceMs !== undefined) {
+         const changedIssues = rawIssues
+            .filter((issue) => issue.updatedAt > sinceMs)
+            .toSorted(
+               (left, right) =>
+                  left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt
+            );
+         const projectChanged =
+            project.updatedAt > sinceMs || (latestUpdate?.updatedAt ?? 0) > sinceMs;
+         const areasChanged = areas.some((area) => area.updatedAt > sinceMs);
+         if (!projectChanged && !areasChanged && changedIssues.length === 0) {
+            return {
+               mode: 'delta' as const,
+               unchanged: true,
+               rev: maxUpdatedAt,
+               projectSlug: project.slug,
+               counts,
+               attentionOptions,
+            };
+         }
+         const summarized =
+            changedIssues.length > 0 ? await summarizeIssues(ctx, changedIssues) : [];
+         return {
+            mode: 'delta' as const,
+            unchanged: false,
+            rev: maxUpdatedAt,
+            projectSlug: project.slug,
+            counts,
+            attentionOptions,
+            ...(projectChanged ? { project: slimProject } : {}),
+            ...(areasChanged ? { areas: areaNames } : {}),
+            updated: summarized,
+         };
+      }
+
+      let omittedBacklog = 0;
+      let omittedClosed = 0;
+      const visible = rawIssues
+         .filter((issue) => {
+            if (isResolvedIssueStatus(issue.status)) {
+               if (!includeClosed) {
+                  omittedClosed++;
+                  return false;
+               }
+               return true;
+            }
+            if (!includeBacklog && issue.status === 'backlog' && !issue.humanAction) {
+               omittedBacklog++;
+               return false;
+            }
+            return true;
+         })
+         .toSorted(
+            (left, right) => left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt
+         );
+
+      return {
+         mode: 'full' as const,
+         rev: maxUpdatedAt,
+         projectSlug: project.slug,
+         project: slimProject,
+         areas: areaNames,
+         counts,
+         issues: await summarizeIssues(ctx, visible),
+         omittedBacklog,
+         omittedClosed,
+         attentionOptions,
       };
    },
 });

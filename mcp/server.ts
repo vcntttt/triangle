@@ -6,8 +6,16 @@ import { z } from 'zod';
 import { api } from '../convex/_generated/api';
 import type { Id } from '../convex/_generated/dataModel';
 import { normalizeInlineToken } from '../lib/issue-inline-tokens';
-import { isResolvedIssueStatus } from '../lib/issue-status';
 import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
+import {
+   formatExecutionPathText,
+   formatIssueDetailText,
+   formatIssueListText,
+   formatProjectViewText,
+   formatWorkspaceText,
+   toCompactListProjectsJson,
+   toSparseIssueJson,
+} from './compact-format';
 import { createExecutionPath } from './execution-path';
 
 // Compact on purpose: agents pay for every character, and none of them needs the indentation.
@@ -102,6 +110,7 @@ const humanActionSchema = z
       '«Te toca»: the concrete action only the human can take, in Spanish, in the imperative, and in plain text, e.g. "Prueba el respaldo en tu teléfono".'
    );
 const healthSchema = z.enum(['no-update', 'off-track', 'on-track', 'at-risk']);
+const formatSchema = z.enum(['text', 'json']).optional();
 const optionKindSchema = z.enum(['status', 'priority', 'attention']);
 const cadenceSchema = z
    .number()
@@ -265,39 +274,22 @@ export function createTriangleMcpServer(
       {
          title: 'Triangle workspace',
          description:
-            'Return issue statuses, project statuses, priorities and attentions (with their update cadence), projects with their effective health, labels, areas, and recent project updates. Use this before creating or changing records when you need valid option IDs. To examine or execute issues, use triangle_get_execution_path instead.',
+            'Return issue statuses, project statuses, priorities and attentions (with update cadence), projects with effective health, areas, and labels in a single compact read.',
+         inputSchema: {
+            format: formatSchema.describe('Response format. Defaults to compact text.'),
+         },
          annotations: { readOnlyHint: true },
       },
-      () =>
+      ({ format }) =>
          run(async () => {
-            const [projects, labels, updates, issueStatuses, viewer] = await Promise.all([
-               convex.query(api.projects.page, {}),
-               convex.query(api.labels.options, {}),
-               convex.query(api.projects.updatesPage, {}),
-               convex.query(api.issueStatuses.list, {}),
-               convex.query(api.viewer.profile, {}),
-            ]);
-            const areas = (
-               await Promise.all(
-                  projects.projects.map((project) =>
-                     convex.query(api.projects.areas, { projectId: project.id })
-                  )
-               )
-            ).flat();
-
-            return {
-               issueStatuses,
-               projectStatuses: projects.statusOptions,
-               projectPriorities: projects.priorityOptions,
-               projectAttentions: projects.attentionOptions,
-               projects: projects.projects.map((project) =>
-                  withEffectiveHealth(project, projects.attentionOptions)
+            const snapshot = await convex.query(api.projects.workspaceSnapshot, {});
+            const hydrated = {
+               ...snapshot,
+               projects: snapshot.projects.map((project) =>
+                  withEffectiveHealth(project, snapshot.projectAttentions)
                ),
-               labels,
-               areas,
-               recentProjectUpdates: updates.updates.slice(0, 5),
-               assignableUsers: [viewer],
             };
+            return format === 'json' ? hydrated : formatWorkspaceText(hydrated);
          })
    );
 
@@ -316,10 +308,11 @@ export function createTriangleMcpServer(
                .boolean()
                .optional()
                .describe('Include completed prerequisites in issue details. Defaults to false.'),
+            format: formatSchema.describe('Response format. Defaults to compact text.'),
          },
          annotations: { readOnlyHint: true, idempotentHint: true },
       },
-      ({ objectiveIdentifiers, includeCompleted }) =>
+      ({ objectiveIdentifiers, includeCompleted, format }) =>
          run(async () => {
             // Lists omit descriptions, so only the objectives bring theirs.
             const [page, ...objectives] = await Promise.all([
@@ -331,7 +324,7 @@ export function createTriangleMcpServer(
             const descriptions = new Map(
                objectives.map((objective) => [objective?.id, objective?.description ?? null])
             );
-            return createExecutionPath(
+            const path = createExecutionPath(
                page.issues.map((issue) => ({
                   ...issue,
                   description: descriptions.get(issue.id) ?? null,
@@ -340,6 +333,7 @@ export function createTriangleMcpServer(
                objectiveIdentifiers,
                includeCompleted
             );
+            return format === 'json' ? path : formatExecutionPathText(path);
          })
    );
 
@@ -348,11 +342,20 @@ export function createTriangleMcpServer(
       {
          title: 'List Triangle issues',
          description:
-            'Search issues with combinable project, label, status, age, and activity filters. Returns one compact row per issue without its description; blockedBy lists only open blockers. Date boundaries are ISO 8601 timestamps. After choosing issues to examine or execute, pass their identifiers to triangle_get_execution_path.',
+            'Search issues with combinable project (slug/key/id), text query, label, status, readyOnly, age, and activity filters. Returns compact rows without descriptions; blockedBy lists only open blockers.',
          inputSchema: {
             projectId: z.string().optional(),
+            project: z.string().optional().describe('Project slug, key, name, or ID.'),
+            query: z.string().optional().describe('Filter by identifier or title substring.'),
             labelIds: z.array(z.string()).optional(),
             statuses: z.array(z.string()).optional(),
+            excludeClosed: z.boolean().optional(),
+            readyOnly: z
+               .boolean()
+               .optional()
+               .describe(
+                  'Only open, unblocked issues not waiting on the human, sorted by priority.'
+               ),
             createdBefore: z.string().datetime().optional(),
             createdAfter: z.string().datetime().optional(),
             updatedBefore: z.string().datetime().optional(),
@@ -361,10 +364,21 @@ export function createTriangleMcpServer(
                .boolean()
                .optional()
                .describe('Only issues that wait for the human («Te toca»).'),
+            limit: z.number().int().min(1).max(500).optional(),
+            format: formatSchema.describe(
+               'json (default, sparse JSON for scripts/clients) or text (grouped compact text).'
+            ),
          },
          annotations: { readOnlyHint: true },
       },
-      (input) => run(() => convex.query(api.issues.search, input))
+      ({ format, ...input }) =>
+         run(async () => {
+            const rows = await convex.query(api.issues.search, input);
+            if (format === 'text') {
+               return formatIssueListText(rows, !(input.projectId || input.project));
+            }
+            return toSparseIssueJson(rows);
+         })
    );
 
    server.registerTool(
@@ -372,12 +386,20 @@ export function createTriangleMcpServer(
       {
          title: 'Get a Triangle issue',
          description:
-            'Get the full history of one issue by its human-readable identifier, such as CIRC-12 or APP-3. For execution context and prerequisites, call triangle_get_execution_path first.',
-         inputSchema: { identifier: z.string().min(1) },
+            'Get the detail of one issue by its human-readable identifier, such as PON-167. Audit activity is omitted by default; pass includeActivity:true when needed.',
+         inputSchema: {
+            identifier: z.string().min(1),
+            includeActivity: z.boolean().optional(),
+            format: formatSchema.describe('Response format. Defaults to compact text.'),
+         },
          annotations: { readOnlyHint: true },
       },
-      ({ identifier }) =>
-         run(() => convex.query(api.issues.detail, { issueIdentifier: identifier }))
+      ({ identifier, includeActivity, format }) =>
+         run(async () => {
+            const detail = await convex.query(api.issues.detail, { issueIdentifier: identifier });
+            if (!detail) return null;
+            return format === 'json' ? detail : formatIssueDetailText(detail, includeActivity);
+         })
    );
 
    server.registerTool(
@@ -552,18 +574,15 @@ export function createTriangleMcpServer(
       {
          title: 'List Triangle projects',
          description:
-            'List projects with their latest update, effective health (declared health decayed by the attention cadence; see declaredHealth and healthIsStale), and valid status, priority, and attention options.',
+            'List projects with their latest update and effective health (declared health decayed by attention cadence).',
          annotations: { readOnlyHint: true },
       },
       () =>
          run(async () => {
             const page = await convex.query(api.projects.page, {});
-            return {
-               ...page,
-               projects: page.projects.map((project) =>
-                  withEffectiveHealth(project, page.attentionOptions)
-               ),
-            };
+            return toCompactListProjectsJson(
+               page.projects.map((project) => withEffectiveHealth(project, page.attentionOptions))
+            );
          })
    );
 
@@ -572,33 +591,52 @@ export function createTriangleMcpServer(
       {
          title: 'Get a Triangle project',
          description:
-            'Get a project with its latest update, areas, and open issues as compact rows (see triangle_list_issues), by project slug or internal ID.',
+            'Get a project with its latest update, areas, status counts, every «Te toca» issue, and active issues (backlog omitted by default; pass includeBacklog:true for full open list). Pass since (rev from a previous read) to fetch only changes.',
          inputSchema: {
             projectSlug: z.string().min(1),
+            includeBacklog: z
+               .boolean()
+               .optional()
+               .describe('Include backlog issues without humanAction. Defaults to false.'),
             includeClosed: z
                .boolean()
                .optional()
                .describe('Include completed, canceled, and archived issues. Defaults to false.'),
+            since: z
+               .union([z.number(), z.string()])
+               .optional()
+               .describe(
+                  'Revision number (rev) or ISO timestamp from a previous read for delta mode.'
+               ),
+            format: formatSchema.describe('Response format. Defaults to compact text.'),
          },
          annotations: { readOnlyHint: true },
       },
-      ({ projectSlug, includeClosed }) =>
+      ({ projectSlug, includeBacklog, includeClosed, since, format }) =>
          run(async () => {
-            const { project, attentionOptions } = await convex.query(api.projects.bySlug, {
+            const raw = await convex.query(api.projects.agentView, {
                projectSlug,
+               includeBacklog,
+               includeClosed,
+               since,
             });
-            if (!project) throw new Error(`No project matches "${projectSlug}".`);
-            const [areas, issues] = await Promise.all([
-               convex.query(api.projects.areas, { projectId: project.id }),
-               convex.query(api.issues.search, { projectId: project.id }),
-            ]);
-            return {
-               project: withEffectiveHealth(project, attentionOptions),
-               areas: areas.map(({ id, name }) => ({ id, name })),
-               issues: includeClosed
-                  ? issues
-                  : issues.filter((issue) => !isResolvedIssueStatus(issue.status)),
+            if (!raw) throw new Error(`No project matches "${projectSlug}".`);
+            const view = {
+               mode: raw.mode,
+               unchanged: 'unchanged' in raw ? raw.unchanged : undefined,
+               rev: raw.rev,
+               projectSlug: raw.projectSlug,
+               project: raw.project
+                  ? withEffectiveHealth(raw.project, raw.attentionOptions)
+                  : undefined,
+               areas: raw.areas,
+               counts: raw.counts,
+               issues: 'issues' in raw ? raw.issues : undefined,
+               updated: 'updated' in raw ? raw.updated : undefined,
+               omittedBacklog: 'omittedBacklog' in raw ? raw.omittedBacklog : undefined,
+               omittedClosed: 'omittedClosed' in raw ? raw.omittedClosed : undefined,
             };
+            return format === 'json' ? view : formatProjectViewText(view);
          })
    );
 

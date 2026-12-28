@@ -10,6 +10,66 @@ import { listOptions } from './projects';
 const nowIso = (value: number) => new Date(value).toISOString();
 const toNullable = <T>(value: T | undefined): T | null => value ?? null;
 const defaultIssueEnvironment = 'development' as const;
+
+const priorityRank: Record<string, number> = {
+   'urgent': 0,
+   'high': 1,
+   'medium': 2,
+   'low': 3,
+   'no-priority': 4,
+};
+
+// Accepts either an internal Convex ID or a human-readable identifier like PON-159.
+async function resolveIssueDoc(ctx: QueryCtx | MutationCtx, raw: string) {
+   const trimmed = raw.trim();
+   if (!trimmed) return null;
+   const normalized = ctx.db.normalizeId ? ctx.db.normalizeId('issues', trimmed) : null;
+   if (normalized) {
+      const byId = await ctx.db.get(normalized);
+      if (byId) return byId;
+   }
+   const byIdent = await ctx.db
+      .query('issues')
+      .withIndex('by_identifier', (q) => q.eq('identifier', trimmed.toUpperCase()))
+      .unique();
+   if (byIdent) return byIdent;
+   // Fallback for in-memory test fixtures without normalizeId.
+   if (!ctx.db.normalizeId) {
+      return ctx.db.get(trimmed as Id<'issues'>);
+   }
+   return null;
+}
+
+async function resolveProjectRef(ctx: QueryCtx | MutationCtx, ref: string | undefined) {
+   if (!ref?.trim()) return null;
+   const trimmed = ref.trim();
+   const normalized = ctx.db.normalizeId ? ctx.db.normalizeId('projects', trimmed) : null;
+   if (normalized) {
+      const byId = await ctx.db.get(normalized);
+      if (byId) return byId;
+   }
+   const lower = trimmed.toLowerCase();
+   const bySlug = await ctx.db
+      .query('projects')
+      .withIndex('by_slug', (q) => q.eq('slug', lower))
+      .unique();
+   if (bySlug) return bySlug;
+   const byKey = await ctx.db
+      .query('projects')
+      .withIndex('by_key', (q) => q.eq('key', trimmed.toUpperCase()))
+      .unique();
+   if (byKey) return byKey;
+   const all = await ctx.db.query('projects').collect();
+   return (
+      all.find(
+         (project) =>
+            project._id === trimmed ||
+            project.slug.toLowerCase() === lower ||
+            project.key.toLowerCase() === lower ||
+            project.name.toLowerCase() === lower
+      ) ?? null
+   );
+}
 async function getStatusOption(ctx: MutationCtx, status: string) {
    const stored = await ctx.db
       .query('issueStatuses')
@@ -315,6 +375,10 @@ export async function transitionIssueStatus(
    options: { validate?: boolean; patch?: Partial<Doc<'issues'>> } = {}
 ) {
    if (options.validate !== false) await assertCanEnterStatus(ctx, issue._id, status);
+   const wasResolved =
+      issue.status === 'archived' ||
+      issue.status === 'canceled' ||
+      (await getStatusType(ctx, issue.status)) === 'completed';
    const closes =
       status === 'archived' ||
       status === 'canceled' ||
@@ -325,6 +389,16 @@ export async function transitionIssueStatus(
       status,
       updatedAt,
    });
+   if (wasResolved !== closes) {
+      // Touch direct dependents so incremental project reads (`since`) see newly unblocked/reblocked issues.
+      const dependents = await ctx.db
+         .query('issueRelations')
+         .withIndex('by_blocker', (q) => q.eq('blockerIssueId', issue._id))
+         .collect();
+      await Promise.all(
+         dependents.map((relation) => ctx.db.patch(relation.blockedIssueId, { updatedAt }))
+      );
+   }
    if (issue.status !== status) {
       await recordIssueActivity(ctx, {
          issueId: issue._id,
@@ -707,7 +781,7 @@ export const detail = query({
 });
 
 // One flat row per issue, without descriptions: enough to choose issues, cheap for agents to read.
-async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
+export async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
    const [projects, areas, labels, relations, statusOptions] = await Promise.all([
       ctx.db.query('projects').collect(),
       ctx.db.query('projectAreas').collect(),
@@ -758,13 +832,18 @@ async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
 export const search = query({
    args: {
       projectId: v.optional(v.string()),
+      project: v.optional(v.string()),
+      query: v.optional(v.string()),
       labelIds: v.optional(v.array(v.string())),
       statuses: v.optional(v.array(v.string())),
+      excludeClosed: v.optional(v.boolean()),
+      readyOnly: v.optional(v.boolean()),
       createdBefore: v.optional(v.string()),
       createdAfter: v.optional(v.string()),
       updatedBefore: v.optional(v.string()),
       updatedAfter: v.optional(v.string()),
       awaitingHuman: v.optional(v.boolean()),
+      limit: v.optional(v.number()),
    },
    handler: async (ctx, input) => {
       const labelIds = new Set(input.labelIds ?? []);
@@ -784,27 +863,64 @@ export const search = query({
          if (value !== undefined && Number.isNaN(value))
             throw new Error(`${name} must be ISO 8601.`);
       }
-      const candidates = await (input.projectId
+      let resolvedProjectId: Id<'projects'> | undefined;
+      if (input.projectId) {
+         resolvedProjectId = input.projectId as Id<'projects'>;
+      } else if (input.project) {
+         const matched = await resolveProjectRef(ctx, input.project);
+         if (!matched) return [];
+         resolvedProjectId = matched._id;
+      }
+
+      const needle = input.query?.trim().toLowerCase();
+      const statusOptions =
+         input.excludeClosed || input.readyOnly ? await listIssueStatusOptions(ctx) : [];
+      const closedStatuses = new Set([
+         'archived',
+         'canceled',
+         'cancelled',
+         ...statusOptions.flatMap((option) => (option.type === 'completed' ? [option.id] : [])),
+      ]);
+
+      const candidates = await (resolvedProjectId
          ? ctx.db
               .query('issues')
-              .withIndex('by_project', (q) => q.eq('projectId', input.projectId as Id<'projects'>))
+              .withIndex('by_project', (q) => q.eq('projectId', resolvedProjectId))
               .collect()
          : ctx.db.query('issues').withIndex('by_rank').collect());
       const matches = candidates
          .filter(
             (issue) =>
                (statuses.size === 0 || statuses.has(issue.status)) &&
+               (!input.excludeClosed && !input.readyOnly
+                  ? true
+                  : !closedStatuses.has(issue.status)) &&
+               (!input.readyOnly || issue.humanAction === undefined) &&
                (labelIds.size === 0 || issue.labelIds.some((id) => labelIds.has(id))) &&
                (!input.awaitingHuman || issue.humanAction !== undefined) &&
+               (!needle ||
+                  issue.identifier.toLowerCase().includes(needle) ||
+                  issue.title.toLowerCase().includes(needle)) &&
                (createdBefore === undefined || issue.createdAt < createdBefore) &&
                (createdAfter === undefined || issue.createdAt > createdAfter) &&
                (updatedBefore === undefined || issue.updatedAt < updatedBefore) &&
                (updatedAfter === undefined || issue.updatedAt > updatedAfter)
          )
-         .toSorted(
-            (left, right) => left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt
-         );
-      return summarizeIssues(ctx, matches);
+         .toSorted((left, right) => {
+            if (input.readyOnly) {
+               const pDiff =
+                  (priorityRank[left.priority] ?? 99) - (priorityRank[right.priority] ?? 99);
+               if (pDiff !== 0) return pDiff;
+            }
+            return left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt;
+         });
+      const summarized = await summarizeIssues(ctx, matches);
+      const filtered = input.readyOnly
+         ? summarized.filter((row) => row.blockedBy.length === 0)
+         : summarized;
+      const limit =
+         input.limit !== undefined && input.limit > 0 ? Math.floor(input.limit) : undefined;
+      return limit ? filtered.slice(0, limit) : filtered;
    },
 });
 
@@ -1199,9 +1315,9 @@ export const update = mutation({
       humanAction: v.optional(v.union(v.string(), v.null())),
    },
    handler: async (ctx, { issueId, ...input }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) return null;
+      const id = issue._id;
       const project =
          input.projectId !== undefined
             ? await findProjectById(ctx, input.projectId)
@@ -1485,9 +1601,9 @@ export const setStatus = mutation({
       advanceParent: v.optional(v.boolean()),
    },
    handler: async (ctx, { issueId, status, cascadeChildren, advanceParent }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) return null;
+      const id = issue._id;
 
       const now = Date.now();
       await transitionIssueStatus(ctx, issue, status, now);
@@ -1537,9 +1653,9 @@ export const setStatus = mutation({
 export const close = mutation({
    args: { issueId: v.string(), resolution: v.string() },
    handler: async (ctx, { issueId, resolution }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) throw new Error('Issue not found.');
+      const id = issue._id;
       const normalizedResolution = resolution.trim();
       if (!normalizedResolution) throw new Error('Resolution is required.');
       const now = Date.now();
@@ -1553,9 +1669,9 @@ export const close = mutation({
 export const assign = mutation({
    args: { issueId: v.string(), assigneeId: v.union(v.string(), v.null()) },
    handler: async (ctx, { issueId, assigneeId }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) throw new Error('Issue not found.');
+      const id = issue._id;
       if (assigneeId !== null && assigneeId !== 'me') {
          throw new Error('Triangle is personal; the only assignable user ID is me.');
       }
@@ -1578,9 +1694,9 @@ export const assign = mutation({
 export const claim = mutation({
    args: { issueId: v.string() },
    handler: async (ctx, { issueId }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) throw new Error('Issue not found.');
+      const id = issue._id;
       const profile = await ctx.db
          .query('viewerProfiles')
          .withIndex('by_singletonKey', (q) => q.eq('singletonKey', 'me'))
@@ -1610,8 +1726,9 @@ export const addComment = mutation({
       authorId: v.optional(v.string()),
    },
    handler: async (ctx, { issueId, body, kind, authorId }) => {
-      const id = issueId as Id<'issues'>;
-      if (!(await ctx.db.get(id))) throw new Error('Issue not found.');
+      const issue = await resolveIssueDoc(ctx, issueId);
+      if (!issue) throw new Error('Issue not found.');
+      const id = issue._id;
       const normalizedBody = body.trim();
       if (!normalizedBody) throw new Error('Comment body is required.');
       const now = Date.now();
@@ -1695,8 +1812,9 @@ export const addArtifact = mutation({
       description: v.optional(v.string()),
    },
    handler: async (ctx, input) => {
-      const issueId = input.issueId as Id<'issues'>;
-      if (!(await ctx.db.get(issueId))) throw new Error('Issue not found.');
+      const targetIssue = await resolveIssueDoc(ctx, input.issueId);
+      if (!targetIssue) throw new Error('Issue not found.');
+      const issueId = targetIssue._id;
       const title = input.title.trim();
       if (!title) throw new Error('Artifact title is required.');
       let url: URL;
@@ -1733,20 +1851,20 @@ export const addArtifact = mutation({
 export const addBlocker = mutation({
    args: { blockedIssueId: v.string(), blockerIssueId: v.string() },
    handler: async (ctx, input) => {
-      const blockedIssueId = input.blockedIssueId as Id<'issues'>;
-      const blockerIssueId = input.blockerIssueId as Id<'issues'>;
-      if (blockedIssueId === blockerIssueId) throw new Error('An issue cannot block itself.');
-      const [blocked, blocker, existing] = await Promise.all([
-         ctx.db.get(blockedIssueId),
-         ctx.db.get(blockerIssueId),
-         ctx.db
-            .query('issueRelations')
-            .withIndex('by_pair', (q) =>
-               q.eq('blockerIssueId', blockerIssueId).eq('blockedIssueId', blockedIssueId)
-            )
-            .unique(),
+      const [blocked, blocker] = await Promise.all([
+         resolveIssueDoc(ctx, input.blockedIssueId),
+         resolveIssueDoc(ctx, input.blockerIssueId),
       ]);
       if (!blocked || !blocker) throw new Error('Issue not found.');
+      const blockedIssueId = blocked._id;
+      const blockerIssueId = blocker._id;
+      if (blockedIssueId === blockerIssueId) throw new Error('An issue cannot block itself.');
+      const existing = await ctx.db
+         .query('issueRelations')
+         .withIndex('by_pair', (q) =>
+            q.eq('blockerIssueId', blockerIssueId).eq('blockedIssueId', blockedIssueId)
+         )
+         .unique();
       const blockedType = await getStatusType(ctx, blocked.status);
       const blockerResolved =
          (await getStatusType(ctx, blocker.status)) === 'completed' ||
@@ -1768,17 +1886,19 @@ export const addBlocker = mutation({
             .collect();
          stack.push(...outgoing.map((relation) => relation.blockedIssueId));
       }
+      const now = Date.now();
       const relationId = await ctx.db.insert('issueRelations', {
          blockerIssueId,
          blockedIssueId,
-         createdAt: Date.now(),
+         createdAt: now,
       });
+      await ctx.db.patch(blockedIssueId, { updatedAt: now });
       await recordIssueActivity(ctx, {
          issueId: blockedIssueId,
          type: 'blocker_added',
          message: 'added a blocker',
          toValue: blocker.identifier,
-         createdAt: Date.now(),
+         createdAt: now,
       });
       return relationId;
    },
@@ -1787,23 +1907,27 @@ export const addBlocker = mutation({
 export const removeBlocker = mutation({
    args: { blockedIssueId: v.string(), blockerIssueId: v.string() },
    handler: async (ctx, input) => {
+      const [blocked, blocker] = await Promise.all([
+         resolveIssueDoc(ctx, input.blockedIssueId),
+         resolveIssueDoc(ctx, input.blockerIssueId),
+      ]);
+      if (!blocked || !blocker) return false;
       const relation = await ctx.db
          .query('issueRelations')
          .withIndex('by_pair', (q) =>
-            q
-               .eq('blockerIssueId', input.blockerIssueId as Id<'issues'>)
-               .eq('blockedIssueId', input.blockedIssueId as Id<'issues'>)
+            q.eq('blockerIssueId', blocker._id).eq('blockedIssueId', blocked._id)
          )
          .unique();
       if (relation) {
-         const blocker = await ctx.db.get(relation.blockerIssueId);
+         const now = Date.now();
          await ctx.db.delete(relation._id);
+         await ctx.db.patch(relation.blockedIssueId, { updatedAt: now });
          await recordIssueActivity(ctx, {
             issueId: relation.blockedIssueId,
             type: 'blocker_removed',
             message: 'removed a blocker',
-            fromValue: blocker?.identifier,
-            createdAt: Date.now(),
+            fromValue: blocker.identifier,
+            createdAt: now,
          });
       }
       return relation !== null;
@@ -1813,9 +1937,9 @@ export const removeBlocker = mutation({
 export const archive = mutation({
    args: { issueId: v.string() },
    handler: async (ctx, { issueId }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) return null;
+      const id = issue._id;
 
       await transitionIssueStatus(ctx, issue, 'archived', Date.now(), { validate: false });
 
@@ -1943,11 +2067,10 @@ export const deleteAttachment = mutation({
 export const remove = mutation({
    args: { issueId: v.string() },
    handler: async (ctx, { issueId }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) return false;
 
-      await removeIssueCompletely(ctx, id);
+      await removeIssueCompletely(ctx, issue._id);
 
       return true;
    },
