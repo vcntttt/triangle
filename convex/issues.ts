@@ -1,6 +1,12 @@
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
-import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import {
+   internalMutation,
+   mutation,
+   query,
+   type MutationCtx,
+   type QueryCtx,
+} from './_generated/server';
 import { listIssueDocuments } from './documentRecords';
 import { applyIssueStatusAutomations } from './issueAutomations';
 import { listIssueStatusOptions } from './issueStatusOptions';
@@ -386,18 +392,64 @@ function serializeIssueBase(
    };
 }
 
+// Reads from the side table first, falling back to legacy inline issues.description
+// so reads stay seamless before and during the one-time backfill migration.
+async function getIssueDescription(
+   ctx: QueryCtx | MutationCtx,
+   issue: Pick<Doc<'issues'>, '_id' | 'description'>
+): Promise<string | null> {
+   const stored = await ctx.db
+      .query('issueDescriptions')
+      .withIndex('by_issue', (q) => q.eq('issueId', issue._id))
+      .unique();
+   if (stored) return stored.body;
+   return toNullable(issue.description);
+}
+
+async function saveIssueDescription(
+   ctx: MutationCtx,
+   issueId: Id<'issues'>,
+   body: string | null | undefined
+) {
+   const existing = await ctx.db
+      .query('issueDescriptions')
+      .withIndex('by_issue', (q) => q.eq('issueId', issueId))
+      .unique();
+   const next = body || undefined;
+   if (!next) {
+      if (existing) await ctx.db.delete(existing._id);
+      return;
+   }
+   if (existing) {
+      if (existing.body !== next) await ctx.db.patch(existing._id, { body: next });
+   } else {
+      await ctx.db.insert('issueDescriptions', { issueId, body: next });
+   }
+}
+
+async function removeIssueDescription(ctx: MutationCtx, issueId: Id<'issues'>) {
+   const existing = await ctx.db
+      .query('issueDescriptions')
+      .withIndex('by_issue', (q) => q.eq('issueId', issueId))
+      .unique();
+   if (existing) await ctx.db.delete(existing._id);
+}
+
 // Consulta puntual indexada por identificador para evitar escanear todos los issues en detalle.
 async function getIssueByIdentifier(ctx: QueryCtx | MutationCtx, issueIdentifier: string) {
    const issue = await ctx.db
       .query('issues')
       .withIndex('by_identifier', (q) => q.eq('identifier', issueIdentifier))
       .unique();
-   return issue
-      ? loadIssue(ctx, issue, (child) => ({
-           ...subissueSummary(child),
-           description: toNullable(child.description),
-        }))
-      : null;
+   if (!issue) return null;
+   const loaded = await loadIssue(ctx, issue, (child) => child);
+   const subissues = await Promise.all(
+      loaded.subissues.map(async (child) => ({
+         ...subissueSummary(child),
+         description: await getIssueDescription(ctx, child),
+      }))
+   );
+   return { ...loaded, subissues };
 }
 
 function subissueSummary(child: Doc<'issues'>) {
@@ -423,25 +475,34 @@ async function loadIssue<T>(
    serializeChild: (child: Doc<'issues'>) => T,
    matchBoardOrder = false
 ) {
-   const [project, area, parentDoc, labelDocs, subissueDocs, blockedByRelations, blocksRelations] =
-      await Promise.all([
-         issue.projectId ? ctx.db.get(issue.projectId) : Promise.resolve(null),
-         issue.areaId ? ctx.db.get(issue.areaId) : Promise.resolve(null),
-         issue.parentIssueId ? ctx.db.get(issue.parentIssueId) : Promise.resolve(null),
-         Promise.all(issue.labelIds.map((labelId) => ctx.db.get(labelId))),
-         ctx.db
-            .query('issues')
-            .withIndex('by_parent_issue', (q) => q.eq('parentIssueId', issue._id))
-            .collect(),
-         ctx.db
-            .query('issueRelations')
-            .withIndex('by_blocked', (q) => q.eq('blockedIssueId', issue._id))
-            .collect(),
-         ctx.db
-            .query('issueRelations')
-            .withIndex('by_blocker', (q) => q.eq('blockerIssueId', issue._id))
-            .collect(),
-      ]);
+   const [
+      project,
+      area,
+      parentDoc,
+      labelDocs,
+      subissueDocs,
+      blockedByRelations,
+      blocksRelations,
+      description,
+   ] = await Promise.all([
+      issue.projectId ? ctx.db.get(issue.projectId) : Promise.resolve(null),
+      issue.areaId ? ctx.db.get(issue.areaId) : Promise.resolve(null),
+      issue.parentIssueId ? ctx.db.get(issue.parentIssueId) : Promise.resolve(null),
+      Promise.all(issue.labelIds.map((labelId) => ctx.db.get(labelId))),
+      ctx.db
+         .query('issues')
+         .withIndex('by_parent_issue', (q) => q.eq('parentIssueId', issue._id))
+         .collect(),
+      ctx.db
+         .query('issueRelations')
+         .withIndex('by_blocked', (q) => q.eq('blockedIssueId', issue._id))
+         .collect(),
+      ctx.db
+         .query('issueRelations')
+         .withIndex('by_blocker', (q) => q.eq('blockerIssueId', issue._id))
+         .collect(),
+      getIssueDescription(ctx, issue),
+   ]);
 
    const [blockerDocs, blockedDocs] = await Promise.all([
       Promise.all(blockedByRelations.map((relation) => ctx.db.get(relation.blockerIssueId))),
@@ -455,14 +516,10 @@ async function loadIssue<T>(
    const areaLookup = new Map<Id<'projectAreas'>, Doc<'projectAreas'>>();
    if (area) areaLookup.set(area._id, area);
 
-   const base = serializeIssueBase(
-      issue,
-      project ?? undefined,
-      labelLookup,
-      areaLookup,
-      true,
-      true
-   );
+   const base = {
+      ...serializeIssueBase(issue, project ?? undefined, labelLookup, areaLookup, false, true),
+      description,
+   };
 
    const parentIssue = parentDoc
       ? {
@@ -956,6 +1013,7 @@ export async function removeIssueCompletely(ctx: MutationCtx, issueId: Id<'issue
          .collect(),
    ]);
    await Promise.all([
+      removeIssueDescription(ctx, issueId),
       ...comments.map((comment) => ctx.db.delete(comment._id)),
       ...activity.map((event) => ctx.db.delete(event._id)),
       ...artifacts.map((artifact) => ctx.db.delete(artifact._id)),
@@ -1007,7 +1065,7 @@ export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInpu
       identifier,
       projectIssueNumber,
       title: input.title,
-      description: input.description || undefined,
+      description: undefined,
       status: input.status,
       priority: input.priority,
       environment: input.environment ?? defaultIssueEnvironment,
@@ -1026,6 +1084,9 @@ export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInpu
       createdAt: now,
       updatedAt: now,
    });
+   if (input.description) {
+      await saveIssueDescription(ctx, issueId, input.description);
+   }
    await recordIssueActivity(ctx, {
       issueId,
       type: 'created',
@@ -1107,7 +1168,7 @@ export const createWithSubissues = mutation({
          identifier,
          projectIssueNumber,
          title: input.title,
-         description: input.description || undefined,
+         description: undefined,
          status: input.status,
          priority: input.priority,
          environment: input.environment ?? defaultIssueEnvironment,
@@ -1125,6 +1186,9 @@ export const createWithSubissues = mutation({
          createdAt: now,
          updatedAt: now,
       });
+      if (input.description) {
+         await saveIssueDescription(ctx, issueId, input.description);
+      }
       await recordIssueActivity(ctx, {
          issueId,
          type: 'created',
@@ -1239,11 +1303,11 @@ export const update = mutation({
          );
       }
 
+      const previousDescription =
+         input.description !== undefined ? await getIssueDescription(ctx, issue) : undefined;
       const patch = {
          ...(input.title !== undefined ? { title: input.title } : {}),
-         ...(input.description !== undefined
-            ? { description: input.description ?? undefined }
-            : {}),
+         ...(input.description !== undefined ? { description: undefined } : {}),
          ...(input.priority !== undefined ? { priority: input.priority } : {}),
          ...(input.environment !== undefined ? { environment: input.environment } : {}),
          ...(input.assigneeId !== undefined ? { assigneeId: input.assigneeId ?? undefined } : {}),
@@ -1296,16 +1360,16 @@ export const update = mutation({
             createdAt: updatedAt,
          });
       }
-      if (
-         input.description !== undefined &&
-         (input.description ?? undefined) !== issue.description
-      ) {
-         await recordIssueActivity(ctx, {
-            issueId: id,
-            type: 'description_changed',
-            message: 'updated the description',
-            createdAt: updatedAt,
-         });
+      if (input.description !== undefined) {
+         await saveIssueDescription(ctx, id, input.description);
+         if ((input.description || null) !== previousDescription) {
+            await recordIssueActivity(ctx, {
+               issueId: id,
+               type: 'description_changed',
+               message: 'updated the description',
+               createdAt: updatedAt,
+            });
+         }
       }
       if (input.priority !== undefined && input.priority !== issue.priority) {
          await recordIssueActivity(ctx, {
@@ -1950,5 +2014,24 @@ export const remove = mutation({
       await removeIssueCompletely(ctx, id);
 
       return true;
+   },
+});
+
+// Idempotent backfill moving legacy inline `issues.description` into `issueDescriptions`.
+// Run in small batches after deploying the schema; reads remain dual-compatible beforehand.
+export const migrateDescriptionsBatch = internalMutation({
+   args: { batchSize: v.optional(v.number()) },
+   handler: async (ctx, { batchSize = 50 }) => {
+      const limit = Math.max(1, Math.min(200, Math.floor(batchSize)));
+      const issues = await ctx.db.query('issues').collect();
+      const pending = issues.filter((issue) => issue.description !== undefined);
+      const slice = pending.slice(0, limit);
+      for (const issue of slice) {
+         if (issue.description) {
+            await saveIssueDescription(ctx, issue._id, issue.description);
+         }
+         await ctx.db.patch(issue._id, { description: undefined });
+      }
+      return { migrated: slice.length, remaining: Math.max(0, pending.length - slice.length) };
    },
 });

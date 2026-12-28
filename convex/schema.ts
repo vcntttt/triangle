@@ -268,6 +268,11 @@ export default defineSchema({
       .index('by_project', ['projectId'])
       .index('by_parent_issue', ['parentIssueId'])
       .index('by_rank', ['rank']),
+   // Stored apart from issues so list queries never pay to read long descriptions.
+   issueDescriptions: defineTable({
+      issueId: v.id('issues'),
+      body: v.string(),
+   }).index('by_issue', ['issueId']),
    // Last issue number handed out per identifier key, so deleted numbers are never reused.
    issueCounters: defineTable({
       key: v.string(),
