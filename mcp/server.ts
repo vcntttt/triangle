@@ -9,6 +9,7 @@ import { normalizeInlineToken } from '../lib/issue-inline-tokens';
 import { isResolvedIssueStatus } from '../lib/issue-status';
 import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
 import { createExecutionPath } from './execution-path';
+import { createCompactCatalog, isoDateSchema } from './tool-catalog';
 
 // Compact on purpose: agents pay for every character, and none of them needs the indentation.
 function result(value: unknown) {
@@ -98,9 +99,7 @@ const humanActionSchema = z
    .string()
    .min(1)
    .max(200)
-   .describe(
-      '«Te toca»: the concrete action only the human can take, in Spanish, in the imperative, and in plain text, e.g. "Prueba el respaldo en tu teléfono".'
-   );
+   .describe('«Te toca»: human-only action in Spanish imperative.');
 const healthSchema = z.enum(['no-update', 'off-track', 'on-track', 'at-risk']);
 const optionKindSchema = z.enum(['status', 'priority', 'attention']);
 const cadenceSchema = z
@@ -218,41 +217,41 @@ export function createTriangleMcpServer(
       { name: 'triangle', version: '0.3.0' },
       {
          instructions:
-            "Finish work with triangle_report: one call records the outcome of an issue or project and what still waits for the human. When examining or working on one or more issues, call triangle_get_execution_path first with those issues as objectiveIdentifiers. It returns the complete prerequisite path, work that is ready now, blockers, and recommended parallel stages. Objectives passed to the tool are ephemeral agent context and never change the user's personally selected graph objectives or any database record.",
+            'Report outcomes with triangle_report (PON-159 or project slug). For issue work, call triangle_get_execution_path first with objectiveIdentifiers. Use triangle_manage({action:"help"}) for secondary admin/document/comment/blocker actions.',
       }
    );
+   const catalog = createCompactCatalog(server);
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_report',
       {
-         title: 'Report work to Triangle',
          description:
-            'Record what happened when work finishes, blocks, or needs the human. One call, no lookups first: target is an issue identifier (PON-159) or a project slug, key, or name. On an issue it stores the summary as a comment, moves the status, and keeps it as the resolution when completed. On a project it adds one line to the update of the week. Returns one line.',
+            'Record issue (PON-159) or project (slug/key/name) outcome in one call. Issues: adds comment, moves status, stores resolution when completed. Projects: appends to weekly update.',
          inputSchema: {
-            target: z.string().min(1).describe('PON-159, or a project such as homelab.'),
-            summary: z
-               .string()
-               .min(1)
-               .max(600)
-               .describe(
-                  'Outcome in one or two sentences, in Spanish: what changed for the product.'
-               ),
+            target: z.string().min(1).describe('Issue identifier or project slug/key/name.'),
+            summary: z.string().min(1).max(600).describe('1-2 sentences in Spanish.'),
             status: z
                .string()
                .optional()
-               .describe(
-                  'in-progress, technical-review (waits for the human), paused, or completed (integrated, verified, and needing no human judgment). Omit to keep it.'
-               ),
+               .describe('in-progress, technical-review, paused, or completed.'),
             humanAction: humanActionSchema
                .nullable()
                .optional()
-               .describe(
-                  '«Te toca», issues only: the concrete action only the human can take, in Spanish and in the imperative. null clears it once done. An issue cannot be completed while it has one.'
-               ),
-            links: z.array(z.string().url()).max(5).optional().describe('PR, commit, or evidence.'),
-            health: healthSchema
-               .optional()
-               .describe('Projects only. Omit to keep the declared health.'),
+               .describe('Issues only; null clears it (required before completed).'),
+            links: z
+               .array(
+                  z.string().refine((value) => {
+                     try {
+                        const url = new URL(value);
+                        return url.protocol === 'http:' || url.protocol === 'https:';
+                     } catch {
+                        return false;
+                     }
+                  }, 'Must be an http(s) URL.')
+               )
+               .max(5)
+               .optional(),
+            health: healthSchema.optional().describe('Projects only.'),
             agent: z.enum(['claude', 'codex', 'opencode', 'antigravity']).optional(),
          },
          annotations: { idempotentHint: true },
@@ -260,12 +259,11 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.reports.create, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_workspace',
       {
-         title: 'Triangle workspace',
          description:
-            'Return issue statuses, project statuses, priorities and attentions (with their update cadence), projects with their effective health, labels, areas, and recent project updates. Use this before creating or changing records when you need valid option IDs. To examine or execute issues, use triangle_get_execution_path instead.',
+            'Return valid statuses, priorities, attentions (with cadence), projects with effective health, labels, areas, and recent updates.',
          annotations: { readOnlyHint: true },
       },
       () =>
@@ -301,21 +299,14 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_get_execution_path',
       {
-         title: 'Get Triangle execution path',
          description:
-            "Start here whenever you examine or work on one or more issues. Treat objectiveIdentifiers as this agent's ephemeral goals. Returns every transitive prerequisite, ready work, direct blockers, the description of each objective, and parallel execution stages without reading or changing the user's personal graph objectives or any database record.",
+            'Get transitive prerequisites, readyNow work, blockers, objective descriptions, and parallel stages for objectiveIdentifiers.',
          inputSchema: {
-            objectiveIdentifiers: z
-               .array(z.string().min(1))
-               .min(1)
-               .describe('Human-readable issue identifiers that this agent wants to achieve.'),
-            includeCompleted: z
-               .boolean()
-               .optional()
-               .describe('Include completed prerequisites in issue details. Defaults to false.'),
+            objectiveIdentifiers: z.array(z.string().min(1)).min(1),
+            includeCompleted: z.boolean().optional(),
          },
          annotations: { readOnlyHint: true, idempotentHint: true },
       },
@@ -343,36 +334,30 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_list_issues',
       {
-         title: 'List Triangle issues',
          description:
-            'Search issues with combinable project, label, status, age, and activity filters. Returns one compact row per issue without its description; blockedBy lists only open blockers. Date boundaries are ISO 8601 timestamps. After choosing issues to examine or execute, pass their identifiers to triangle_get_execution_path.',
+            'Search issues by project, labels, statuses, ISO dates, or awaitingHuman («Te toca»). Compact rows without description; blockedBy lists open blockers.',
          inputSchema: {
             projectId: z.string().optional(),
             labelIds: z.array(z.string()).optional(),
             statuses: z.array(z.string()).optional(),
-            createdBefore: z.string().datetime().optional(),
-            createdAfter: z.string().datetime().optional(),
-            updatedBefore: z.string().datetime().optional(),
-            updatedAfter: z.string().datetime().optional(),
-            awaitingHuman: z
-               .boolean()
-               .optional()
-               .describe('Only issues that wait for the human («Te toca»).'),
+            createdBefore: isoDateSchema.optional(),
+            createdAfter: isoDateSchema.optional(),
+            updatedBefore: isoDateSchema.optional(),
+            updatedAfter: isoDateSchema.optional(),
+            awaitingHuman: z.boolean().optional(),
          },
          annotations: { readOnlyHint: true },
       },
       (input) => run(() => convex.query(api.issues.search, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_get_issue',
       {
-         title: 'Get a Triangle issue',
-         description:
-            'Get the full history of one issue by its human-readable identifier, such as CIRC-12 or APP-3. For execution context and prerequisites, call triangle_get_execution_path first.',
+         description: 'Get full detail and history of one issue by identifier (e.g. PON-167).',
          inputSchema: { identifier: z.string().min(1) },
          annotations: { readOnlyHint: true },
       },
@@ -380,12 +365,63 @@ export function createTriangleMcpServer(
          run(() => convex.query(api.issues.detail, { issueIdentifier: identifier }))
    );
 
-   server.registerTool(
+   catalog.registerTool(
+      'triangle_save_issue',
+      {
+         description:
+            'Create (omit issueId; title, status, priority required) or update (pass issueId) an issue. Pass null to clear nullable fields.',
+         inputSchema: {
+            issueId: z.string().min(1).optional(),
+            title: z.string().min(1).optional(),
+            description: z.string().nullable().optional(),
+            status: z.string().min(1).optional(),
+            priority: z.string().min(1).optional(),
+            environment: z.enum(['development', 'production']).optional(),
+            projectId: z.string().nullable().optional(),
+            projectName: z.string().nullable().optional(),
+            areaId: z.string().nullable().optional(),
+            labelIds: z.array(z.string()).optional(),
+            labelNames: z.array(z.string()).optional(),
+            assigneeId: z.string().nullable().optional(),
+            estimatedHours: z.number().nonnegative().nullable().optional(),
+            dueDate: isoDateSchema.nullable().optional(),
+            parentIssueId: z.string().nullable().optional(),
+            humanAction: humanActionSchema.nullable().optional(),
+         },
+      },
+      ({ issueId, ...input }) =>
+         runIssueMutation(async () => {
+            if (issueId) {
+               return convex.mutation(api.issues.update, { issueId, ...input });
+            }
+            if (!input.title || !input.status || !input.priority) {
+               throw new Error('title, status, and priority are required to create an issue.');
+            }
+            return convex.mutation(api.issues.create, {
+               title: input.title,
+               description: input.description ?? undefined,
+               status: input.status,
+               priority: input.priority,
+               environment: input.environment,
+               projectId: input.projectId ?? undefined,
+               projectName: input.projectName ?? undefined,
+               areaId: input.areaId ?? undefined,
+               labelIds: input.labelIds,
+               labelNames: input.labelNames,
+               estimatedHours: input.estimatedHours ?? undefined,
+               dueDate: input.dueDate ?? undefined,
+               parentIssueId: input.parentIssueId ?? undefined,
+               humanAction: input.humanAction ?? undefined,
+               assigneeId: input.assigneeId ?? 'me',
+            });
+         })
+   );
+
+   catalog.registerTool(
       'triangle_create_issue',
       {
-         title: 'Create a Triangle issue',
          description:
-            'Create an issue. New issues are always assigned to the current personal user (me). Use projectName and labelNames when possible; use workspace data first to choose valid status and priority IDs.',
+            'Create an issue assigned to me. Prefer projectName/labelNames; get valid status/priority from triangle_workspace.',
          inputSchema: {
             title: z.string().min(1),
             description: z.string().optional(),
@@ -398,7 +434,7 @@ export function createTriangleMcpServer(
             labelIds: z.array(z.string()).optional(),
             labelNames: z.array(z.string()).optional(),
             estimatedHours: z.number().nonnegative().optional(),
-            dueDate: z.string().datetime().optional(),
+            dueDate: isoDateSchema.optional(),
             parentIssueId: z.string().optional(),
             humanAction: humanActionSchema.optional(),
          },
@@ -412,12 +448,11 @@ export function createTriangleMcpServer(
          )
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_update_issue',
       {
-         title: 'Update a Triangle issue',
          description:
-            'Update an issue by its internal ID. Omit fields that should remain unchanged. Passing null clears description, due date, parent, project, or assignee.',
+            'Update an issue by internal issueId. Omit unchanged fields; pass null to clear nullable fields.',
          inputSchema: {
             issueId: z.string().min(1),
             title: z.string().min(1).optional(),
@@ -432,7 +467,7 @@ export function createTriangleMcpServer(
             labelNames: z.array(z.string()).optional(),
             assigneeId: z.string().nullable().optional(),
             estimatedHours: z.number().nonnegative().nullable().optional(),
-            dueDate: z.string().datetime().nullable().optional(),
+            dueDate: isoDateSchema.nullable().optional(),
             parentIssueId: z.string().nullable().optional(),
             humanAction: humanActionSchema.nullable().optional(),
          },
@@ -440,7 +475,7 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.update, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_set_issue_status',
       {
          title: 'Set Triangle issue status',
@@ -456,7 +491,7 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.setStatus, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_archive_issue',
       {
          title: 'Archive a Triangle issue',
@@ -468,7 +503,7 @@ export function createTriangleMcpServer(
       ({ issueId }) => runIssueMutation(() => convex.mutation(api.issues.archive, { issueId }))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_close_issue',
       {
          title: 'Close Triangle issue with resolution',
@@ -479,7 +514,7 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.close, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_assign_issue',
       {
          title: 'Assign Triangle issue',
@@ -489,7 +524,7 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.assign, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_claim_issue',
       {
          title: 'Claim Triangle issue',
@@ -499,7 +534,7 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.claim, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_add_issue_comment',
       {
          title: 'Add issue comment',
@@ -515,7 +550,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.issues.addComment, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_activity_after_triage',
       {
          title: 'Detect activity after triage',
@@ -530,7 +565,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.query(api.issues.activityAfterTriage, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_attach_issue_artifact',
       {
          title: 'Attach issue artifact',
@@ -547,12 +582,11 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.issues.addArtifact, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_list_projects',
       {
-         title: 'List Triangle projects',
          description:
-            'List projects with their latest update, effective health (declared health decayed by the attention cadence; see declaredHealth and healthIsStale), and valid status, priority, and attention options.',
+            'List projects with latest update, effective health, and status/priority/attention options.',
          annotations: { readOnlyHint: true },
       },
       () =>
@@ -567,18 +601,13 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_get_project',
       {
-         title: 'Get a Triangle project',
-         description:
-            'Get a project with its latest update, areas, and open issues as compact rows (see triangle_list_issues), by project slug or internal ID.',
+         description: 'Get a project with latest update, areas, and open issues by slug or ID.',
          inputSchema: {
             projectSlug: z.string().min(1),
-            includeClosed: z
-               .boolean()
-               .optional()
-               .describe('Include completed, canceled, and archived issues. Defaults to false.'),
+            includeClosed: z.boolean().optional(),
          },
          annotations: { readOnlyHint: true },
       },
@@ -602,7 +631,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_create_project',
       {
          title: 'Create a Triangle project',
@@ -626,7 +655,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.projects.create, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_update_project',
       {
          title: 'Update a Triangle project',
@@ -646,7 +675,7 @@ export function createTriangleMcpServer(
             externalUrl: z.string().url().nullable().optional(),
             iconType: z.string().optional(),
             iconValue: z.string().optional(),
-            targetDate: z.string().datetime().nullable().optional(),
+            targetDate: isoDateSchema.nullable().optional(),
          },
       },
       ({ projectId, status, priority, attention, health, ...details }) =>
@@ -678,7 +707,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_delete_project',
       {
          title: 'Delete a Triangle project',
@@ -693,7 +722,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.projects.deleteProject, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_create_project_update',
       {
          title: 'Create a Triangle project update',
@@ -716,7 +745,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_update_project_update',
       {
          title: 'Edit a Triangle project update',
@@ -740,7 +769,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_add_issue_blocker',
       {
          title: 'Add issue blocker',
@@ -749,7 +778,7 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.issues.addBlocker, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_remove_issue_blocker',
       {
          title: 'Remove issue blocker',
@@ -757,12 +786,12 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.issues.removeBlocker, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_create_label',
       { title: 'Create label', inputSchema: { name: z.string().min(1), color: z.string().min(1) } },
       (input) => run(() => convex.mutation(api.labels.create, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_update_label',
       {
          title: 'Update label',
@@ -774,12 +803,12 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.labels.update, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_delete_label',
       { title: 'Delete label', inputSchema: { labelId: z.string() } },
       (input) => run(() => convex.mutation(api.labels.remove, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_create_issue_status',
       {
          title: 'Create issue status',
@@ -791,7 +820,7 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.issueStatuses.create, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_update_issue_status',
       {
          title: 'Update issue status',
@@ -804,12 +833,12 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.issueStatuses.update, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_delete_issue_status',
       { title: 'Delete issue status', inputSchema: { id: z.string() } },
       (input) => run(() => convex.mutation(api.issueStatuses.remove, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_create_area',
       {
          title: 'Create project area',
@@ -817,7 +846,7 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.projects.createArea, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_update_area',
       {
          title: 'Update project area',
@@ -825,7 +854,7 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.projects.updateArea, input))
    );
-   server.registerTool(
+   catalog.registerTool(
       'triangle_delete_area',
       { title: 'Delete project area', inputSchema: { areaId: z.string() } },
       (input) => run(() => convex.mutation(api.projects.deleteArea, input))
@@ -855,7 +884,7 @@ export function createTriangleMcpServer(
       },
    };
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_save_project_option',
       {
          title: 'Create or edit a project option',
@@ -896,7 +925,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_delete_project_option',
       {
          title: 'Delete a project option',
@@ -908,7 +937,7 @@ export function createTriangleMcpServer(
       ({ kind, id }) => run(() => convex.mutation(projectOptionApi[kind].remove, { id }))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_reorder_project_options',
       {
          title: 'Reorder project options',
@@ -924,7 +953,7 @@ export function createTriangleMcpServer(
          run(() => convex.mutation(projectOptionApi[kind].reorder, { view, ids }))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_reorder_areas',
       {
          title: 'Reorder project areas',
@@ -933,7 +962,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.projects.reorderAreas, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_reorder_issue_statuses',
       {
          title: 'Reorder issue statuses',
@@ -943,7 +972,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.issueStatuses.reorder, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_delete_issue',
       {
          title: 'Delete a Triangle issue',
@@ -955,7 +984,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.issues.remove, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_list_documents',
       {
          title: 'List or search Triangle documents',
@@ -975,7 +1004,7 @@ export function createTriangleMcpServer(
          )
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_get_document',
       {
          title: 'Read a Triangle document',
@@ -987,7 +1016,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.query(api.documents.get, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_save_document',
       {
          title: 'Create or edit a Triangle document',
@@ -1026,7 +1055,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_delete_document',
       {
          title: 'Delete a Triangle document',
@@ -1037,7 +1066,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.documents.remove, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_link_document',
       {
          title: 'Link a document to an issue',
@@ -1052,7 +1081,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.documents.setIssueLink, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_connect_repository',
       {
          title: 'Connect a project to its GitHub repository',
@@ -1066,7 +1095,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.repositories.connect, input))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_list_experiments',
       {
          title: 'List Triangle experiments',
@@ -1075,7 +1104,7 @@ export function createTriangleMcpServer(
       () => run(() => convex.query(api.experiments.page, {}))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_save_experiment',
       {
          title: 'Create or edit an experiment',
@@ -1126,7 +1155,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_promote_experiment',
       {
          title: 'Promote an experiment to an issue',
@@ -1149,7 +1178,7 @@ export function createTriangleMcpServer(
          )
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_list_issue_automations',
       {
          title: 'List issue automations',
@@ -1159,7 +1188,7 @@ export function createTriangleMcpServer(
       () => run(() => convex.query(api.issueAutomations.list, {}))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_save_issue_automation',
       {
          title: 'Create or edit an issue automation',
@@ -1190,7 +1219,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_set_issue_automation_enabled',
       {
          title: 'Enable or disable an issue automation',
@@ -1205,7 +1234,7 @@ export function createTriangleMcpServer(
          )
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_delete_issue_automation',
       {
          title: 'Delete an issue automation',
@@ -1220,7 +1249,7 @@ export function createTriangleMcpServer(
          )
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_get_preferences',
       {
          title: 'Get Triangle view preferences',
@@ -1231,7 +1260,7 @@ export function createTriangleMcpServer(
       () => run(() => convex.query(api.viewer.preferences, {}))
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_update_preferences',
       {
          title: 'Configure Triangle views',
@@ -1266,7 +1295,7 @@ export function createTriangleMcpServer(
          )
    );
 
-   server.registerTool(
+   catalog.registerTool(
       'triangle_update_profile',
       {
          title: 'Update the Triangle profile',
@@ -1279,6 +1308,8 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.viewer.updateProfile, input))
    );
+
+   catalog.install();
 
    return server;
 }
