@@ -8,7 +8,6 @@ import type { Id } from '../convex/_generated/dataModel';
 import { normalizeInlineToken } from '../lib/issue-inline-tokens';
 import { isResolvedIssueStatus } from '../lib/issue-status';
 import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
-import { createExecutionPath } from './execution-path';
 
 // Compact on purpose: agents pay for every character, and none of them needs the indentation.
 function result(value: unknown) {
@@ -320,27 +319,9 @@ export function createTriangleMcpServer(
          annotations: { readOnlyHint: true, idempotentHint: true },
       },
       ({ objectiveIdentifiers, includeCompleted }) =>
-         run(async () => {
-            // Lists omit descriptions, so only the objectives bring theirs.
-            const [page, ...objectives] = await Promise.all([
-               convex.query(api.issues.page, {}),
-               ...objectiveIdentifiers.map((issueIdentifier) =>
-                  convex.query(api.issues.detail, { issueIdentifier })
-               ),
-            ]);
-            const descriptions = new Map(
-               objectives.map((objective) => [objective?.id, objective?.description ?? null])
-            );
-            return createExecutionPath(
-               page.issues.map((issue) => ({
-                  ...issue,
-                  description: descriptions.get(issue.id) ?? null,
-               })),
-               page.statusOptions,
-               objectiveIdentifiers,
-               includeCompleted
-            );
-         })
+         run(() =>
+            convex.query(api.issues.executionPath, { objectiveIdentifiers, includeCompleted })
+         )
    );
 
    server.registerTool(

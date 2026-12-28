@@ -829,39 +829,68 @@ export const areas = query({
 export const updatesPage = query({
    args: {},
    handler: async (ctx) => {
-      const [updates, areas] = await Promise.all([
+      const [updates, areas, attentionOptions] = await Promise.all([
          ctx.db.query('projectUpdates').withIndex('by_createdAt').order('desc').collect(),
          ctx.db.query('projectAreas').collect(),
+         listOptions(ctx, 'projectAttentions'),
       ]);
+      const areaById = new Map(areas.map((area) => [area._id, area]));
+      const attentionById = new Map(attentionOptions.map((option) => [option.id, option]));
+      const fallbackAttention =
+         attentionById.get(defaultProjectAttentionId) ?? defaultProjectAttentions[0];
+
+      const uniqueProjectIds = Array.from(
+         new Set([
+            ...updates.map((update) => update.projectId),
+            ...areas.map((area) => area.projectId),
+         ])
+      );
+      const projectDocs = await Promise.all(uniqueProjectIds.map((id) => ctx.db.get(id)));
+      const projectById = new Map(
+         projectDocs
+            .filter((project): project is Doc<'projects'> => project !== null)
+            .map((project) => [project._id, project])
+      );
 
       return {
-         updates: (
-            await Promise.all(
-               updates.map(async (update) => {
-                  const project = await ctx.db.get(update.projectId);
-                  if (!project) return null;
-
-                  return {
-                     ...(await serializeProjectUpdate(ctx, update)),
-                     project: {
-                        id: project._id,
-                        name: project.name,
-                        slug: project.slug,
-                     },
-                  };
-               })
-            )
-         ).filter((update) => update !== null),
-         areas: (
-            await Promise.all(
-               areas.map(async (area) => {
-                  const project = await ctx.db.get(area.projectId);
-                  return project
-                     ? { ...serializeProjectArea(area), projectName: project.name }
-                     : null;
-               })
-            )
-         ).filter((area) => area !== null),
+         updates: updates.flatMap((update) => {
+            const project = projectById.get(update.projectId);
+            if (!project) return [];
+            const areaMentions = (update.areaMentions ?? []).map((mention) => {
+               const area = areaById.get(mention.areaId);
+               return area ? { ...mention, name: area.name, color: area.color } : mention;
+            });
+            const attention =
+               attentionById.get(update.attention ?? defaultProjectAttentionId) ??
+               fallbackAttention;
+            return [
+               {
+                  id: update._id,
+                  projectId: update.projectId,
+                  health: toProjectHealth(update.health),
+                  attention: {
+                     id: attention.id,
+                     name: attention.name,
+                     color: attention.color,
+                     listPosition: attention.listPosition,
+                     boardPosition: attention.boardPosition,
+                  },
+                  body: update.body,
+                  areaMentions,
+                  createdAt: nowIso(update.createdAt),
+                  updatedAt: nowIso(update.updatedAt),
+                  project: {
+                     id: project._id,
+                     name: project.name,
+                     slug: project.slug,
+                  },
+               },
+            ];
+         }),
+         areas: areas.flatMap((area) => {
+            const project = projectById.get(area.projectId);
+            return project ? [{ ...serializeProjectArea(area), projectName: project.name }] : [];
+         }),
          databaseError: null,
          isConnected: true,
       };
