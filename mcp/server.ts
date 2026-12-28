@@ -6,17 +6,22 @@ import { z } from 'zod';
 import { api } from '../convex/_generated/api';
 import type { Id } from '../convex/_generated/dataModel';
 import { normalizeInlineToken } from '../lib/issue-inline-tokens';
+import { isResolvedIssueStatus } from '../lib/issue-status';
 import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
 import { createExecutionPath } from './execution-path';
 
+// Compact on purpose: agents pay for every character, and none of them needs the indentation.
 function result(value: unknown) {
+   const text = typeof value === 'string' ? value : JSON.stringify(value);
    return {
-      content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }],
+      content: [{ type: 'text' as const, text }],
    };
 }
 
 function toolError(error: unknown) {
-   const message = error instanceof Error ? error.message : 'Unexpected Triangle MCP error.';
+   const raw = error instanceof Error ? error.message : 'Unexpected Triangle MCP error.';
+   // Convex wraps the useful sentence in a request ID and a stack trace.
+   const message = /Uncaught (?:Convex)?Error: (.+)/.exec(raw)?.[1] ?? raw;
    return {
       content: [{ type: 'text' as const, text: message }],
       isError: true,
@@ -29,6 +34,24 @@ async function run<T>(operation: () => Promise<T>) {
    } catch (error) {
       return toolError(error);
    }
+}
+
+// Issue mutations confirm the change; triangle_get_issue returns the full record.
+async function runIssueMutation(
+   operation: () => Promise<{
+      id: string;
+      identifier: string;
+      title: string;
+      status: string;
+      humanAction: string | null;
+   } | null>
+) {
+   return run(async () => {
+      const issue = await operation();
+      if (!issue) throw new Error('Issue not found.');
+      const { id, identifier, title, status, humanAction } = issue;
+      return { id, identifier, title, status, humanAction };
+   });
 }
 
 interface HealthBearingProject {
@@ -71,6 +94,13 @@ function findAreaMentions(body: string, areas: Array<{ id: string; name: string 
    });
 }
 
+const humanActionSchema = z
+   .string()
+   .min(1)
+   .max(200)
+   .describe(
+      '«Te toca»: the concrete action only the human can take, in Spanish, in the imperative, and in plain text, e.g. "Prueba el respaldo en tu teléfono".'
+   );
 const healthSchema = z.enum(['no-update', 'off-track', 'on-track', 'at-risk']);
 const optionKindSchema = z.enum(['status', 'priority', 'attention']);
 const cadenceSchema = z
@@ -188,8 +218,46 @@ export function createTriangleMcpServer(
       { name: 'triangle', version: '0.3.0' },
       {
          instructions:
-            "When examining or working on one or more issues, call triangle_get_execution_path first with those issues as objectiveIdentifiers. It returns the complete prerequisite path, work that is ready now, blockers, and recommended parallel stages. Objectives passed to the tool are ephemeral agent context and never change the user's personally selected graph objectives or any database record.",
+            "Finish work with triangle_report: one call records the outcome of an issue or project and what still waits for the human. When examining or working on one or more issues, call triangle_get_execution_path first with those issues as objectiveIdentifiers. It returns the complete prerequisite path, work that is ready now, blockers, and recommended parallel stages. Objectives passed to the tool are ephemeral agent context and never change the user's personally selected graph objectives or any database record.",
       }
+   );
+
+   server.registerTool(
+      'triangle_report',
+      {
+         title: 'Report work to Triangle',
+         description:
+            'Record what happened when work finishes, blocks, or needs the human. One call, no lookups first: target is an issue identifier (PON-159) or a project slug, key, or name. On an issue it stores the summary as a comment, moves the status, and keeps it as the resolution when completed. On a project it adds one line to the update of the week. Returns one line.',
+         inputSchema: {
+            target: z.string().min(1).describe('PON-159, or a project such as homelab.'),
+            summary: z
+               .string()
+               .min(1)
+               .max(600)
+               .describe(
+                  'Outcome in one or two sentences, in Spanish: what changed for the product.'
+               ),
+            status: z
+               .string()
+               .optional()
+               .describe(
+                  'in-progress, technical-review (waits for the human), paused, or completed (integrated, verified, and needing no human judgment). Omit to keep it.'
+               ),
+            humanAction: humanActionSchema
+               .nullable()
+               .optional()
+               .describe(
+                  '«Te toca», issues only: the concrete action only the human can take, in Spanish and in the imperative. null clears it once done. An issue cannot be completed while it has one.'
+               ),
+            links: z.array(z.string().url()).max(5).optional().describe('PR, commit, or evidence.'),
+            health: healthSchema
+               .optional()
+               .describe('Projects only. Omit to keep the declared health.'),
+            agent: z.enum(['claude', 'codex', 'opencode', 'antigravity']).optional(),
+         },
+         annotations: { idempotentHint: true },
+      },
+      (input) => run(() => convex.mutation(api.reports.create, input))
    );
 
    server.registerTool(
@@ -227,7 +295,7 @@ export function createTriangleMcpServer(
                ),
                labels,
                areas,
-               recentProjectUpdates: updates.updates,
+               recentProjectUpdates: updates.updates.slice(0, 5),
                assignableUsers: [viewer],
             };
          })
@@ -280,7 +348,7 @@ export function createTriangleMcpServer(
       {
          title: 'List Triangle issues',
          description:
-            'Search issues with combinable project, label, status, age, and activity filters. Date boundaries are ISO 8601 timestamps. After choosing issues to examine or execute, pass their identifiers to triangle_get_execution_path.',
+            'Search issues with combinable project, label, status, age, and activity filters. Returns one compact row per issue without its description; blockedBy lists only open blockers. Date boundaries are ISO 8601 timestamps. After choosing issues to examine or execute, pass their identifiers to triangle_get_execution_path.',
          inputSchema: {
             projectId: z.string().optional(),
             labelIds: z.array(z.string()).optional(),
@@ -289,6 +357,10 @@ export function createTriangleMcpServer(
             createdAfter: z.string().datetime().optional(),
             updatedBefore: z.string().datetime().optional(),
             updatedAfter: z.string().datetime().optional(),
+            awaitingHuman: z
+               .boolean()
+               .optional()
+               .describe('Only issues that wait for the human («Te toca»).'),
          },
          annotations: { readOnlyHint: true },
       },
@@ -328,10 +400,11 @@ export function createTriangleMcpServer(
             estimatedHours: z.number().nonnegative().optional(),
             dueDate: z.string().datetime().optional(),
             parentIssueId: z.string().optional(),
+            humanAction: humanActionSchema.optional(),
          },
       },
       (input) =>
-         run(() =>
+         runIssueMutation(() =>
             convex.mutation(api.issues.create, {
                ...input,
                assigneeId: 'me',
@@ -361,9 +434,10 @@ export function createTriangleMcpServer(
             estimatedHours: z.number().nonnegative().nullable().optional(),
             dueDate: z.string().datetime().nullable().optional(),
             parentIssueId: z.string().nullable().optional(),
+            humanAction: humanActionSchema.nullable().optional(),
          },
       },
-      (input) => run(() => convex.mutation(api.issues.update, input))
+      (input) => runIssueMutation(() => convex.mutation(api.issues.update, input))
    );
 
    server.registerTool(
@@ -379,7 +453,7 @@ export function createTriangleMcpServer(
             advanceParent: z.boolean().optional(),
          },
       },
-      (input) => run(() => convex.mutation(api.issues.setStatus, input))
+      (input) => runIssueMutation(() => convex.mutation(api.issues.setStatus, input))
    );
 
    server.registerTool(
@@ -391,7 +465,7 @@ export function createTriangleMcpServer(
          inputSchema: { issueId: z.string().min(1) },
          annotations: { destructiveHint: true },
       },
-      ({ issueId }) => run(() => convex.mutation(api.issues.archive, { issueId }))
+      ({ issueId }) => runIssueMutation(() => convex.mutation(api.issues.archive, { issueId }))
    );
 
    server.registerTool(
@@ -402,7 +476,7 @@ export function createTriangleMcpServer(
             'Mark an issue completed and persist its resolution. Reopening the issue later does not erase the resolution.',
          inputSchema: { issueId: z.string().min(1), resolution: z.string().min(1) },
       },
-      (input) => run(() => convex.mutation(api.issues.close, input))
+      (input) => runIssueMutation(() => convex.mutation(api.issues.close, input))
    );
 
    server.registerTool(
@@ -412,7 +486,7 @@ export function createTriangleMcpServer(
          description: 'Assign an issue to an assignee ID, or pass null to unassign it.',
          inputSchema: { issueId: z.string().min(1), assigneeId: z.string().nullable() },
       },
-      (input) => run(() => convex.mutation(api.issues.assign, input))
+      (input) => runIssueMutation(() => convex.mutation(api.issues.assign, input))
    );
 
    server.registerTool(
@@ -422,7 +496,7 @@ export function createTriangleMcpServer(
          description: 'Assign an issue to the current local Triangle user.',
          inputSchema: { issueId: z.string().min(1) },
       },
-      (input) => run(() => convex.mutation(api.issues.claim, input))
+      (input) => runIssueMutation(() => convex.mutation(api.issues.claim, input))
    );
 
    server.registerTool(
@@ -430,12 +504,12 @@ export function createTriangleMcpServer(
       {
          title: 'Add issue comment',
          description:
-            'Add a normal comment or a durable triage note. Use authorId to mark the author: "me" for the human user, "opencode" or "codex" for the assistant. Keep the returned comment ID to detect later activity.',
+            'Add a normal comment or a durable triage note. Use authorId to mark the author: "me" for the human user, or the assistant name. Keep the returned comment ID to detect later activity.',
          inputSchema: {
             issueId: z.string().min(1),
             body: z.string().min(1),
             kind: z.enum(['comment', 'triage-note']).optional(),
-            authorId: z.enum(['me', 'opencode', 'codex']).optional(),
+            authorId: z.enum(['me', 'claude', 'codex', 'opencode', 'antigravity']).optional(),
          },
       },
       (input) => run(() => convex.mutation(api.issues.addComment, input))
@@ -498,18 +572,32 @@ export function createTriangleMcpServer(
       {
          title: 'Get a Triangle project',
          description:
-            'Get a project, its areas, issues, updates context, and valid options by project slug or internal ID.',
-         inputSchema: { projectSlug: z.string().min(1) },
+            'Get a project with its latest update, areas, and open issues as compact rows (see triangle_list_issues), by project slug or internal ID.',
+         inputSchema: {
+            projectSlug: z.string().min(1),
+            includeClosed: z
+               .boolean()
+               .optional()
+               .describe('Include completed, canceled, and archived issues. Defaults to false.'),
+         },
          annotations: { readOnlyHint: true },
       },
-      ({ projectSlug }) =>
+      ({ projectSlug, includeClosed }) =>
          run(async () => {
-            const detail = await convex.query(api.projects.detail, { projectSlug });
+            const { project, attentionOptions } = await convex.query(api.projects.bySlug, {
+               projectSlug,
+            });
+            if (!project) throw new Error(`No project matches "${projectSlug}".`);
+            const [areas, issues] = await Promise.all([
+               convex.query(api.projects.areas, { projectId: project.id }),
+               convex.query(api.issues.search, { projectId: project.id }),
+            ]);
             return {
-               ...detail,
-               project: detail.project
-                  ? withEffectiveHealth(detail.project, detail.attentionOptions)
-                  : null,
+               project: withEffectiveHealth(project, attentionOptions),
+               areas: areas.map(({ id, name }) => ({ id, name })),
+               issues: includeClosed
+                  ? issues
+                  : issues.filter((issue) => !isResolvedIssueStatus(issue.status)),
             };
          })
    );

@@ -4,6 +4,8 @@ Triangle includes a remote MCP server at `https://triangle.tailf8b14c.ts.net/mcp
 
 ## Available tools
 
+- `triangle_report`: record the outcome of an issue or project in one call. See
+  [Reporting work](#reporting-work).
 - `triangle_workspace`: statuses, priorities, projects, areas, labels, and recent updates.
 - `triangle_get_execution_path`: given one or more ephemeral objective identifiers, returns their
   complete prerequisite path, work that is ready now, direct blockers, essential issue context,
@@ -31,6 +33,17 @@ Triangle includes a remote MCP server at `https://triangle.tailf8b14c.ts.net/mcp
 - Profile: update the name, avatar, email, and presence.
 
 Uploading issue attachments stays UI-only: it needs a file upload, which MCP clients cannot send.
+
+## Reporting work
+
+`triangle_report` takes a readable target, so it needs no lookup first, and answers with one line.
+
+- **Issue** (`PON-159`): the summary becomes a comment, the status moves, and a completed issue keeps the summary as its resolution.
+- **Project** (slug, key, or name): the summary becomes a dated line in the project's update of the week, created on the first report. It keeps the declared health unless the call sends one, and restarts the health clock.
+
+`humanAction` is «Te toca»: the concrete action only Vicente can take. Home lists it first, and rows and issue detail show it. Closing an issue clears it. `triangle_report` refuses to complete an issue that still has one, unless the call passes `null` because he already did it. Blocked issues keep their rule: they cannot start or complete before their blockers.
+
+Reads are compact: `triangle_list_issues` and `triangle_get_project` return one row per issue without its description, and issue mutations confirm the change instead of echoing the record. `triangle_get_issue` returns everything. `issues:search`, which backs the listing, also feeds the homelab start page (`docker/inicio`), so keep `identifier`, `title`, and `updatedAt` in its rows.
 
 ## Documents
 

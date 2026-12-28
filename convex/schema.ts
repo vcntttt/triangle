@@ -111,10 +111,13 @@ export default defineSchema({
             })
          )
       ),
+      // Monday (YYYY-MM-DD) of the week whose agent reports this update collects.
+      reportWeek: v.optional(v.string()),
       createdAt: v.number(),
       updatedAt: v.number(),
    })
       .index('by_project_createdAt', ['projectId', 'createdAt'])
+      .index('by_project_reportWeek', ['projectId', 'reportWeek'])
       .index('by_createdAt', ['createdAt']),
    projectAreas: defineTable({
       projectId: v.id('projects'),
@@ -252,6 +255,8 @@ export default defineSchema({
       assigneeId: v.optional(v.string()),
       resolution: v.optional(v.string()),
       resolvedAt: v.optional(v.number()),
+      // «Te toca»: the concrete action only the human can take; cleared when the issue closes.
+      humanAction: v.optional(v.string()),
       rank: v.string(),
       estimatedHours: v.optional(v.string()),
       dueDate: v.optional(v.number()),

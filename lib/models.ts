@@ -167,6 +167,7 @@ export interface Issue {
    blockedBy: Array<{ id: string; identifier: string; title: string; status: string }>;
    blocks: Array<{ id: string; identifier: string; title: string; status: string }>;
    rank: string;
+   humanAction?: string;
    dueDate?: string;
    estimatedHours?: number;
 }

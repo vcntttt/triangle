@@ -27,6 +27,8 @@ export interface IssueListItem {
    rank: string;
    estimatedHours: string | null;
    dueDate: string | null;
+   // The concrete action only the human can take, if the issue waits for one.
+   humanAction: string | null;
    createdAt: string;
    updatedAt: string;
    lastActivityAt?: string;

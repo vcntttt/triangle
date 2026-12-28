@@ -18,6 +18,7 @@ import { IssueDependencyIndicator } from './issue-dependencies';
 import { memo } from 'react';
 import { useIssueDisplay } from './issues-display-context';
 import { ProductionEnvironmentBadge } from './issue-environment';
+import { HumanActionBadge } from './issue-human-action';
 
 const formatEstimatedHours = (estimatedHours?: number) => {
    if (estimatedHours === undefined) {
@@ -149,6 +150,7 @@ export const IssueLine = memo(function IssueLine({
                         {issue.title}
                      </span>
                      {issue.environment === 'production' && <ProductionEnvironmentBadge />}
+                     {issue.humanAction && <HumanActionBadge action={issue.humanAction} />}
                      {childrenCount > 0 && (
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] text-muted-foreground">
                            <GitBranchPlus className="size-3" />

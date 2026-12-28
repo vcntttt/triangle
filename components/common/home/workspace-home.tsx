@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Activity, Plus } from 'lucide-react';
+import { Activity, Hand, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu';
@@ -118,6 +118,18 @@ export function WorkspaceHome({
       [issues]
    );
 
+   const humanActionIssues = useMemo(
+      () =>
+         openIssues
+            .filter((issue) => issue.humanAction)
+            .toSorted(
+               (left, right) =>
+                  (priorityOrder[left.priority] ?? 99) - (priorityOrder[right.priority] ?? 99) ||
+                  right.updatedAt.localeCompare(left.updatedAt)
+            ),
+      [openIssues]
+   );
+
    const inProgressCount = useMemo(
       () =>
          openIssues.filter(
@@ -127,14 +139,15 @@ export function WorkspaceHome({
    );
 
    const focusIssues = useMemo(() => {
-      const candidates = openIssues.filter(
+      const remaining = openIssues.filter((issue) => !issue.humanAction);
+      const candidates = remaining.filter(
          (issue) =>
             issue.status === 'in-progress' ||
             issue.status === 'technical-review' ||
             issue.priority === 'urgent' ||
             issue.priority === 'high'
       );
-      const source = candidates.length > 0 ? candidates : openIssues;
+      const source = candidates.length > 0 ? candidates : remaining;
       return source
          .slice()
          .sort((left, right) => {
@@ -234,6 +247,10 @@ export function WorkspaceHome({
                         </div>
                      </section>
 
+                     {humanActionIssues.length > 0 ? (
+                        <HomeHumanActionsSection issues={humanActionIssues} />
+                     ) : null}
+
                      <HomeFocusIssuesSection issues={focusIssues} />
 
                      <HomeProjectsSection
@@ -250,6 +267,39 @@ export function WorkspaceHome({
             </IssuesStatusProvider>
          </IssuesPriorityProvider>
       </IssuesDataProvider>
+   );
+}
+
+// What only the human can do, written by the agent that needs it. The action leads; the issue is context.
+function HomeHumanActionsSection({ issues }: { issues: IssueListItem[] }) {
+   return (
+      <section className="space-y-3" aria-labelledby="home-human-actions-heading">
+         <h3
+            id="home-human-actions-heading"
+            className="flex items-center gap-1.5 text-xs font-medium text-amber-800 dark:text-amber-300"
+         >
+            <Hand className="size-3.5" aria-hidden="true" />
+            Te toca
+         </h3>
+         <div className="-mx-2 space-y-0.5">
+            {issues.map((issue) => (
+               <IssueRowContextMenu key={issue.id} issueId={issue.id}>
+                  <Link
+                     to="/issues/$issueIdentifier"
+                     params={{ issueIdentifier: issue.identifier }}
+                     className="block rounded-lg px-2 py-2 transition-colors duration-150 hover:bg-popover"
+                  >
+                     <p className="text-sm font-medium leading-5 text-foreground">
+                        {issue.humanAction}
+                     </p>
+                     <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                        <span className="tabular-nums">{issue.identifier}</span> · {issue.title}
+                     </p>
+                  </Link>
+               </IssueRowContextMenu>
+            ))}
+         </div>
+      </section>
    );
 }
 

@@ -19,6 +19,7 @@ import type * as issues from "../issues.js";
 import type * as labels from "../labels.js";
 import type * as liveReferences from "../liveReferences.js";
 import type * as projects from "../projects.js";
+import type * as reports from "../reports.js";
 import type * as repositories from "../repositories.js";
 import type * as viewer from "../viewer.js";
 
@@ -40,6 +41,7 @@ declare const fullApi: ApiFromModules<{
   labels: typeof labels;
   liveReferences: typeof liveReferences;
   projects: typeof projects;
+  reports: typeof reports;
   repositories: typeof repositories;
   viewer: typeof viewer;
 }>;

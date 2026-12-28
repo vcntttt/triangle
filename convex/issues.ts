@@ -28,7 +28,7 @@ function activityValue(value: string | null | undefined) {
    return value.replaceAll('-', ' ').replace(/\b\w/g, (character) => character.toUpperCase());
 }
 
-async function recordIssueActivity(
+export async function recordIssueActivity(
    ctx: MutationCtx,
    input: {
       issueId: Id<'issues'>;
@@ -307,7 +307,7 @@ async function assertCanEnterStatus(ctx: MutationCtx, issueId: Id<'issues'>, sta
    }
 }
 
-async function transitionIssueStatus(
+export async function transitionIssueStatus(
    ctx: MutationCtx,
    issue: Doc<'issues'>,
    status: string,
@@ -315,8 +315,13 @@ async function transitionIssueStatus(
    options: { validate?: boolean; patch?: Partial<Doc<'issues'>> } = {}
 ) {
    if (options.validate !== false) await assertCanEnterStatus(ctx, issue._id, status);
+   const closes =
+      status === 'archived' ||
+      status === 'canceled' ||
+      (await getStatusType(ctx, status)) === 'completed';
    await ctx.db.patch(issue._id, {
       ...options.patch,
+      ...(closes ? { humanAction: undefined } : {}),
       status,
       updatedAt,
    });
@@ -357,6 +362,7 @@ function serializeIssueBase(
       assigneeId: toNullable(issue.assigneeId),
       resolution: toNullable(issue.resolution),
       resolvedAt: issue.resolvedAt ? nowIso(issue.resolvedAt) : null,
+      humanAction: toNullable(issue.humanAction),
       rank: issue.rank,
       estimatedHours: toNullable(issue.estimatedHours),
       dueDate: issue.dueDate ? nowIso(issue.dueDate) : null,
@@ -700,6 +706,55 @@ export const detail = query({
    },
 });
 
+// One flat row per issue, without descriptions: enough to choose issues, cheap for agents to read.
+async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
+   const [projects, areas, labels, relations, statusOptions] = await Promise.all([
+      ctx.db.query('projects').collect(),
+      ctx.db.query('projectAreas').collect(),
+      ctx.db.query('labels').collect(),
+      ctx.db.query('issueRelations').collect(),
+      listIssueStatusOptions(ctx),
+   ]);
+   const resolvedStatuses = new Set([
+      'archived',
+      ...statusOptions.flatMap((option) => (option.type === 'completed' ? [option.id] : [])),
+   ]);
+   const projectSlugs = new Map(projects.map((project) => [project._id, project.slug]));
+   const areaNames = new Map(areas.map((area) => [area._id, area.name]));
+   const labelNames = new Map(labels.map((label) => [label._id, label.name]));
+   const known = new Map(issues.map((issue) => [issue._id, issue]));
+   const related = relations.filter((relation) => known.has(relation.blockedIssueId));
+   const missingIds = new Set(
+      [
+         ...related.map((relation) => relation.blockerIssueId),
+         ...issues.flatMap((issue) => issue.parentIssueId ?? []),
+      ].filter((id) => !known.has(id))
+   );
+   for (const issue of await Promise.all(Array.from(missingIds, (id) => ctx.db.get(id)))) {
+      if (issue) known.set(issue._id, issue);
+   }
+
+   return issues.map((issue) => ({
+      id: issue._id,
+      identifier: issue.identifier,
+      title: issue.title,
+      status: issue.status,
+      priority: issue.priority,
+      project: (issue.projectId && projectSlugs.get(issue.projectId)) ?? null,
+      area: (issue.areaId && areaNames.get(issue.areaId)) ?? null,
+      labels: issue.labelIds.flatMap((id) => labelNames.get(id) ?? []),
+      parent: (issue.parentIssueId && known.get(issue.parentIssueId)?.identifier) ?? null,
+      blockedBy: related.flatMap((relation) => {
+         if (relation.blockedIssueId !== issue._id) return [];
+         const blocker = known.get(relation.blockerIssueId);
+         return blocker && !resolvedStatuses.has(blocker.status) ? [blocker.identifier] : [];
+      }),
+      humanAction: toNullable(issue.humanAction),
+      dueDate: issue.dueDate ? nowIso(issue.dueDate) : null,
+      updatedAt: nowIso(issue.updatedAt),
+   }));
+}
+
 export const search = query({
    args: {
       projectId: v.optional(v.string()),
@@ -709,12 +764,9 @@ export const search = query({
       createdAfter: v.optional(v.string()),
       updatedBefore: v.optional(v.string()),
       updatedAfter: v.optional(v.string()),
+      awaitingHuman: v.optional(v.boolean()),
    },
    handler: async (ctx, input) => {
-      const issues = await listIssues(
-         ctx,
-         input.projectId ? (input.projectId as Id<'projects'>) : undefined
-      );
       const labelIds = new Set(input.labelIds ?? []);
       const statuses = new Set(input.statuses ?? []);
       const parseBoundary = (value: string | undefined) =>
@@ -732,18 +784,27 @@ export const search = query({
          if (value !== undefined && Number.isNaN(value))
             throw new Error(`${name} must be ISO 8601.`);
       }
-      return issues.filter((issue) => {
-         const createdAt = new Date(issue.createdAt).getTime();
-         const updatedAt = new Date(issue.updatedAt).getTime();
-         return (
-            (statuses.size === 0 || statuses.has(issue.status)) &&
-            (labelIds.size === 0 || issue.labels.some((label) => labelIds.has(label.id))) &&
-            (createdBefore === undefined || createdAt < createdBefore) &&
-            (createdAfter === undefined || createdAt > createdAfter) &&
-            (updatedBefore === undefined || updatedAt < updatedBefore) &&
-            (updatedAfter === undefined || updatedAt > updatedAfter)
+      const candidates = await (input.projectId
+         ? ctx.db
+              .query('issues')
+              .withIndex('by_project', (q) => q.eq('projectId', input.projectId as Id<'projects'>))
+              .collect()
+         : ctx.db.query('issues').withIndex('by_rank').collect());
+      const matches = candidates
+         .filter(
+            (issue) =>
+               (statuses.size === 0 || statuses.has(issue.status)) &&
+               (labelIds.size === 0 || issue.labelIds.some((id) => labelIds.has(id))) &&
+               (!input.awaitingHuman || issue.humanAction !== undefined) &&
+               (createdBefore === undefined || issue.createdAt < createdBefore) &&
+               (createdAfter === undefined || issue.createdAt > createdAfter) &&
+               (updatedBefore === undefined || issue.updatedAt < updatedBefore) &&
+               (updatedAfter === undefined || issue.updatedAt > updatedAfter)
+         )
+         .toSorted(
+            (left, right) => left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt
          );
-      });
+      return summarizeIssues(ctx, matches);
    },
 });
 
@@ -923,6 +984,7 @@ type CreateIssueInput = {
    labelIds?: string[];
    projectName?: string | null;
    labelNames?: string[];
+   humanAction?: string;
 };
 
 // Shared by issue creation and experiment promotion so both record activity and defaults the same way.
@@ -960,6 +1022,7 @@ export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInpu
       areaId: area?._id,
       parentIssueId: input.parentIssueId ? (input.parentIssueId as Id<'issues'>) : undefined,
       labelIds: matchedLabels.map((label) => label._id),
+      humanAction: input.humanAction?.trim() || undefined,
       createdAt: now,
       updatedAt: now,
    });
@@ -994,6 +1057,7 @@ export const create = mutation({
       labelIds: v.optional(v.array(v.string())),
       projectName: v.optional(v.union(v.string(), v.null())),
       labelNames: v.optional(v.array(v.string())),
+      humanAction: v.optional(v.string()),
    },
    handler: async (ctx, input) => {
       const { id: issueId } = await createIssueRecord(ctx, input);
@@ -1132,6 +1196,7 @@ export const update = mutation({
       labelIds: v.optional(v.array(v.string())),
       projectName: v.optional(v.union(v.string(), v.null())),
       labelNames: v.optional(v.array(v.string())),
+      humanAction: v.optional(v.union(v.string(), v.null())),
    },
    handler: async (ctx, { issueId, ...input }) => {
       const id = issueId as Id<'issues'>;
@@ -1211,6 +1276,9 @@ export const update = mutation({
               ? { areaId: undefined }
               : {}),
          ...(labels !== undefined ? { labelIds: labels.map((label) => label._id) } : {}),
+         ...(input.humanAction !== undefined
+            ? { humanAction: input.humanAction?.trim() || undefined }
+            : {}),
          updatedAt: Date.now(),
       };
       const updatedAt = patch.updatedAt;
@@ -1246,6 +1314,17 @@ export const update = mutation({
             message: 'changed the priority',
             fromValue: activityValue(issue.priority),
             toValue: activityValue(input.priority),
+            createdAt: updatedAt,
+         });
+      }
+      const nextHumanAction = input.humanAction?.trim() || undefined;
+      if (input.humanAction !== undefined && nextHumanAction !== issue.humanAction) {
+         await recordIssueActivity(ctx, {
+            issueId: id,
+            type: 'human_action_changed',
+            message: 'changed «Te toca»',
+            fromValue: issue.humanAction,
+            toValue: nextHumanAction,
             createdAt: updatedAt,
          });
       }

@@ -15,6 +15,7 @@ import { IssueRowContextMenu } from './issue-context-menu';
 import { cn } from '@/lib/utils';
 import { useIssueDisplay } from './issues-display-context';
 import { ProductionEnvironmentBadge } from './issue-environment';
+import { HumanActionBadge } from './issue-human-action';
 
 export const IssueDragType = 'ISSUE';
 type IssueGridProps = {
@@ -174,6 +175,7 @@ export const IssueGrid = memo(function IssueGrid({
                <div className="flex items-start gap-2">
                   <h3 className="text-sm font-semibold line-clamp-2">{issue.title}</h3>
                   {issue.environment === 'production' && <ProductionEnvironmentBadge />}
+                  {issue.humanAction && <HumanActionBadge action={issue.humanAction} />}
                </div>
             </div>
             {(visibleProperties.labels || visibleProperties.project || visibleProperties.area) && (

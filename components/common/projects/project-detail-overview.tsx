@@ -769,6 +769,8 @@ function LatestUpdateCard({
                   <ProjectUpdateMentionText
                      body={project.latestUpdate.body}
                      mentions={project.latestUpdate.areaMentions}
+                     linkIssues
+                     projectKeys={project.key ? [project.key] : undefined}
                   />
                </p>
             </div>

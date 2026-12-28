@@ -44,6 +44,7 @@ interface IssuesDataContextValue {
    updateIssueProject: (issueId: string, newProject: Project | undefined) => void;
    updateIssueArea: (issueId: string, areaId: string | null) => void;
    updateIssueDueDate: (issueId: string, dueDate: string | undefined) => void;
+   clearIssueHumanAction: (issueId: string) => void;
    updateIssueEstimatedHours: (issueId: string, estimatedHours: number | undefined) => void;
    updateIssueParent: (issueId: string, parent: NonNullable<Issue['parent']> | null) => void;
    archiveIssue: (issueId: string) => void;
@@ -265,6 +266,9 @@ export function IssuesDataProvider({ issues, children }: { issues: Issue[]; chil
          },
          updateIssueDueDate: (issueId, dueDate) => {
             persistIssuePatch(issueId, { dueDate: dueDate ?? null });
+         },
+         clearIssueHumanAction: (issueId) => {
+            persistIssuePatch(issueId, { humanAction: null });
          },
          updateIssueEstimatedHours: (issueId, estimatedHours) => {
             persistIssuePatch(issueId, { estimatedHours: estimatedHours ?? null });

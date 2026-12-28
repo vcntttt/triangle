@@ -90,6 +90,7 @@ export const toPresentationIssue = (
       blockedBy: issue.blockedBy ?? [],
       blocks: issue.blocks ?? [],
       rank: issue.rank,
+      humanAction: issue.humanAction ?? undefined,
       dueDate: issue.dueDate ?? undefined,
       estimatedHours: parseEstimatedHours(issue.estimatedHours),
    };

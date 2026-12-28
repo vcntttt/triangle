@@ -67,10 +67,21 @@ import { useViewerUser } from '@/hooks/use-viewer-user';
 import { issueDetailQuery, useIssueCommands } from '@/src/data/issues';
 import { MarkdownContent } from './markdown-content';
 import { IssueDependencyFlow } from './issue-dependencies';
+import { IssueHumanAction } from './issue-human-action';
+import { InlineLinks } from '@/components/common/inline-links';
 
 const agentAvatars: Record<string, string> = {
    opencode: 'https://opencode.ai/favicon.ico',
    codex: 'https://chatgpt.com/favicon.ico',
+   claude: 'https://claude.ai/favicon.ico',
+};
+
+const agentNames: Record<string, string> = {
+   agent: 'Agent',
+   opencode: 'OpenCode',
+   codex: 'Codex',
+   claude: 'Claude',
+   antigravity: 'Antigravity',
 };
 
 // Local copy of a server-backed text field. Server changes replace it unless the user has
@@ -86,6 +97,7 @@ const activityCopy: Record<string, string> = {
    assignee_changed: 'changed the assignee',
    estimate_changed: 'changed the estimate',
    due_date_changed: 'changed the due date',
+   human_action_changed: 'changed «Te toca»',
    project_changed: 'changed the project',
    area_changed: 'changed the area',
    parent_changed: 'changed the parent issue',
@@ -116,8 +128,8 @@ function resolveCommentAuthor(authorId: string, viewer: User): User {
    }
 
    const normalizedId = authorId.toLowerCase();
-   if (normalizedId === 'opencode' || normalizedId === 'codex') {
-      const name = normalizedId === 'opencode' ? 'OpenCode' : 'Codex';
+   const name = agentNames[normalizedId];
+   if (name) {
       return {
          id: authorId,
          name,
@@ -281,6 +293,7 @@ export function IssueDetail({
       archiveIssue,
       updateIssueProject,
       addIssueLabel,
+      clearIssueHumanAction,
    } = useIssuesData();
    const {
       createIssue,
@@ -864,6 +877,12 @@ export function IssueDetail({
                            </div>
                         </Link>
                      )}
+                     {presentationIssue.humanAction ? (
+                        <IssueHumanAction
+                           action={presentationIssue.humanAction}
+                           onDone={() => clearIssueHumanAction(issueId)}
+                        />
+                     ) : null}
                      <IssueDetailProperties
                         issue={presentationIssue}
                         canBecomeSubissue={canBecomeSubissue}
@@ -1008,7 +1027,7 @@ export function IssueDetail({
                                           </span>
                                        </div>
                                        <p className="whitespace-pre-wrap text-sm text-foreground">
-                                          {comment.body}
+                                          <InlineLinks text={comment.body} />
                                        </p>
                                     </div>
                                  </div>

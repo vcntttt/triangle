@@ -112,7 +112,7 @@ function assertValidProjectKey(key: string): void {
    }
 }
 
-function toProjectHealth(value: string): ProjectHealth {
+export function toProjectHealth(value: string): ProjectHealth {
    return projectHealthValues.includes(value as ProjectHealth)
       ? (value as ProjectHealth)
       : 'no-update';
@@ -158,7 +158,7 @@ function resolveProjectSourceAndUrl(
    };
 }
 
-function getProjectAttentionId(project: Pick<Doc<'projects'>, 'attention'>): string {
+export function getProjectAttentionId(project: Pick<Doc<'projects'>, 'attention'>): string {
    return project.attention ?? defaultProjectAttentionId;
 }
 
@@ -282,6 +282,7 @@ function serializeIssueBase(
       priority: issue.priority,
       environment: issue.environment ?? defaultIssueEnvironment,
       assigneeId: toNullable(issue.assigneeId),
+      humanAction: toNullable(issue.humanAction),
       rank: issue.rank,
       estimatedHours: toNullable(issue.estimatedHours),
       dueDate: issue.dueDate ? nowIso(issue.dueDate) : null,

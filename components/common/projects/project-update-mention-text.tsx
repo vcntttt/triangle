@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { ProjectUpdateAreaMention } from '@/lib/models';
 import { normalizeInlineToken } from '@/lib/issue-inline-tokens';
+import { InlineLinks } from '@/components/common/inline-links';
 
 const issueIdentifierPattern = /\b([A-Z][A-Z0-9]{1,7}-\d+)\b/g;
 
@@ -11,7 +12,9 @@ function renderTextSegment(
    linkIssues: boolean,
    allowedProjectKeys?: Set<string>
 ): ReactNode[] {
-   if (!linkIssues || !text) return [text];
+   if (!linkIssues || !text) {
+      return [<InlineLinks key={keyPrefix} text={text} interactive={false} />];
+   }
 
    const nodes: ReactNode[] = [];
    let lastIndex = 0;
@@ -21,7 +24,9 @@ function renderTextSegment(
       const prefix = identifier.split('-')[0];
       if (allowedProjectKeys && !allowedProjectKeys.has(prefix)) continue;
       if (index > lastIndex) {
-         nodes.push(text.slice(lastIndex, index));
+         nodes.push(
+            <InlineLinks key={`${keyPrefix}-${lastIndex}`} text={text.slice(lastIndex, index)} />
+         );
       }
       nodes.push(
          <Link
@@ -36,7 +41,7 @@ function renderTextSegment(
       lastIndex = index + identifier.length;
    }
    if (lastIndex < text.length) {
-      nodes.push(text.slice(lastIndex));
+      nodes.push(<InlineLinks key={`${keyPrefix}-${lastIndex}`} text={text.slice(lastIndex)} />);
    }
    return nodes;
 }

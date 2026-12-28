@@ -4,7 +4,9 @@
 
 Use the connected `triangle` MCP server. It controls the same personal Triangle instance shown by this repository's UI.
 
-Before a mutation, call `triangle_workspace` or the relevant list/get tool to obtain current internal IDs and valid option values. Human-readable identifiers are for reading; mutations use record IDs returned by the tools.
+Report outcomes with `triangle_report`: it takes `TRI-12` or a project name and needs no lookup. When an issue needs Vicente, leave it in `technical-review` with `humanAction`; `ready-for-human` is retired.
+
+Before any other mutation, call `triangle_workspace` or the relevant list/get tool to obtain current internal IDs and valid option values. Human-readable identifiers are for reading; mutations use record IDs returned by the tools.
 
 ## Capabilities
 
