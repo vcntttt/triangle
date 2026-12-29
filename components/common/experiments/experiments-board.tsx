@@ -1,6 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import {
+   hasOpenKeyboardBlockingLayer,
+   isEditableTarget,
+} from '@/components/common/shortcuts/keyboard-utils';
 import {
    AlertDialog,
    AlertDialogAction,
@@ -12,22 +16,21 @@ import {
    AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import {
    experimentCategoryOptions,
    experimentStatusOptions,
    type ExperimentCategory,
    type ExperimentItem,
-   type ExperimentStatus,
 } from '@/lib/experiments';
-import { ExperimentCard } from './experiment-card';
 import { ExperimentDialog } from './experiment-dialog';
-import { ExperimentStatusDot } from './experiment-status';
-import { ExperimentViewer } from './experiment-viewer';
-import { useExperimentActions } from './use-experiment-actions';
+import { ExperimentListItem } from './experiment-list-item';
+import { ExperimentReader } from './experiment-reader';
+import { copyText, useExperimentActions } from './use-experiment-actions';
 
-type Selection = { id: ExperimentItem['id']; mode: 'view' | 'edit' | 'delete' };
+type Pending = { id: ExperimentItem['id']; mode: 'edit' | 'delete' };
 
-// A catalog of cards filtered by status and category; opening one reads it before editing.
+// The list on the left, the selected prompt beside it. On phones they take turns.
 export function ExperimentsBoard({
    experiments,
    query,
@@ -35,23 +38,11 @@ export function ExperimentsBoard({
    experiments: ExperimentItem[];
    query: string;
 }) {
-   const [status, setStatus] = useState<ExperimentStatus | null>(null);
    const [category, setCategory] = useState<ExperimentCategory | null>(null);
-   const [selection, setSelection] = useState<Selection | null>(null);
-   // Read from the live list, so the open view follows changes made elsewhere.
-   const selected = experiments.find((experiment) => experiment.id === selection?.id);
-   const close = () => setSelection(null);
-
-   if (experiments.length === 0) {
-      return (
-         <div className="flex flex-1 flex-col items-center justify-center gap-1 p-8 text-center">
-            <p className="text-sm font-medium">No experiments yet</p>
-            <p className="text-sm text-muted-foreground">
-               Save a prompt or an idea here to try it later, without creating an issue.
-            </p>
-         </div>
-      );
-   }
+   const [selectedId, setSelectedId] = useState<ExperimentItem['id'] | null>(null);
+   const [isReading, setIsReading] = useState(false);
+   const [pending, setPending] = useState<Pending | null>(null);
+   const readerRef = useRef<HTMLDivElement>(null);
 
    const needle = query.trim().toLowerCase();
    const matches = experiments.filter(
@@ -62,37 +53,51 @@ export function ExperimentsBoard({
             .toLowerCase()
             .includes(needle)
    );
-   const visible = matches.filter((experiment) => !status || experiment.status === status);
-   const statusTabs = experimentStatusOptions
+   const groups = experimentStatusOptions
       .map((option) => ({
          ...option,
-         count: matches.filter((experiment) => experiment.status === option.id).length,
+         items: matches.filter((experiment) => experiment.status === option.id),
       }))
-      .filter((option) => option.count > 0 || option.id === status);
+      .filter((group) => group.items.length > 0);
+   const ordered = groups.flatMap((group) => group.items);
+   const selected = ordered.find((experiment) => experiment.id === selectedId) ?? ordered[0];
+   const pendingExperiment = experiments.find((experiment) => experiment.id === pending?.id);
    const categories = experimentCategoryOptions.filter(
       (option) =>
          option.id === category ||
          experiments.some((experiment) => experiment.category === option.id)
    );
 
+   const select = (id: ExperimentItem['id']) => {
+      setSelectedId(id);
+      setIsReading(true);
+      readerRef.current?.scrollTo({ top: 0 });
+   };
+
+   useListShortcuts(ordered, selected, select);
+
+   if (experiments.length === 0) {
+      return (
+         <div className="flex h-full flex-col items-center justify-center gap-1 p-8 text-center">
+            <p className="text-sm font-medium">No experiments yet</p>
+            <p className="text-sm text-muted-foreground">
+               Save a prompt or an idea here to try it later, without creating an issue.
+            </p>
+         </div>
+      );
+   }
+
    return (
-      <div className="flex flex-col gap-3 p-3 sm:p-4">
-         <div className="flex flex-wrap items-center gap-1">
-            <FilterButton active={!status} onClick={() => setStatus(null)}>
-               All <span className="text-muted-foreground">{matches.length}</span>
-            </FilterButton>
-            {statusTabs.map((option) => (
-               <FilterButton
-                  key={option.id}
-                  active={status === option.id}
-                  onClick={() => setStatus(option.id)}
-               >
-                  <ExperimentStatusDot status={option.id} />
-                  {option.label} <span className="text-muted-foreground">{option.count}</span>
-               </FilterButton>
-            ))}
+      <div className="flex h-full min-h-0">
+         <nav
+            aria-label="Experiments"
+            className={cn(
+               'w-full shrink-0 flex-col gap-3 overflow-y-auto p-2 md:flex md:w-80',
+               isReading ? 'hidden' : 'flex'
+            )}
+         >
             {categories.length > 1 ? (
-               <div className="ml-auto flex gap-1">
+               <div className="flex gap-1">
                   {categories.map((option) => (
                      <FilterButton
                         key={option.id}
@@ -104,40 +109,98 @@ export function ExperimentsBoard({
                   ))}
                </div>
             ) : null}
+            {groups.map((group) => (
+               <section key={group.id}>
+                  <h2 className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                     {group.label} <span className="ml-1">{group.items.length}</span>
+                  </h2>
+                  <ul>
+                     {group.items.map((experiment) => (
+                        <ExperimentListItem
+                           key={experiment.id}
+                           experiment={experiment}
+                           selected={experiment.id === selected?.id}
+                           onSelect={() => select(experiment.id)}
+                           onEdit={() => setPending({ id: experiment.id, mode: 'edit' })}
+                           onDelete={() => setPending({ id: experiment.id, mode: 'delete' })}
+                        />
+                     ))}
+                  </ul>
+               </section>
+            ))}
+            {ordered.length === 0 ? (
+               <p className="p-6 text-center text-sm text-muted-foreground">
+                  No experiments match.
+               </p>
+            ) : null}
+         </nav>
+
+         <div
+            ref={readerRef}
+            className={cn(
+               'min-w-0 flex-1 overflow-y-auto bg-background md:block',
+               isReading ? 'block' : 'hidden'
+            )}
+         >
+            {selected ? (
+               <ExperimentReader
+                  experiment={selected}
+                  onBack={() => setIsReading(false)}
+                  onEdit={() => setPending({ id: selected.id, mode: 'edit' })}
+                  onDelete={() => setPending({ id: selected.id, mode: 'delete' })}
+               />
+            ) : null}
          </div>
 
-         {visible.length === 0 ? (
-            <p className="p-12 text-center text-sm text-muted-foreground">No experiments match.</p>
-         ) : (
-            <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(280px,100%),1fr))] gap-3">
-               {visible.map((experiment) => (
-                  <ExperimentCard
-                     key={experiment.id}
-                     experiment={experiment}
-                     onOpen={() => setSelection({ id: experiment.id, mode: 'view' })}
-                     onEdit={() => setSelection({ id: experiment.id, mode: 'edit' })}
-                     onDelete={() => setSelection({ id: experiment.id, mode: 'delete' })}
-                  />
-               ))}
-            </ul>
-         )}
-
-         {selected && selection?.mode === 'view' ? (
-            <ExperimentViewer
-               experiment={selected}
-               onClose={close}
-               onEdit={() => setSelection({ id: selected.id, mode: 'edit' })}
-               onDelete={() => setSelection({ id: selected.id, mode: 'delete' })}
+         {pendingExperiment && pending?.mode === 'edit' ? (
+            <ExperimentDialog
+               open
+               onOpenChange={() => setPending(null)}
+               experiment={pendingExperiment}
             />
          ) : null}
-         {selected && selection?.mode === 'edit' ? (
-            <ExperimentDialog open onOpenChange={close} experiment={selected} />
-         ) : null}
-         {selected && selection?.mode === 'delete' ? (
-            <DeleteExperimentDialog experiment={selected} onClose={close} />
+         {pendingExperiment && pending?.mode === 'delete' ? (
+            <DeleteExperimentDialog
+               experiment={pendingExperiment}
+               onClose={() => setPending(null)}
+            />
          ) : null}
       </div>
    );
+}
+
+// j/k walk the list; Ctrl/Cmd+C copies the prompt when no text is selected (plain c creates issues).
+function useListShortcuts(
+   ordered: ExperimentItem[],
+   selected: ExperimentItem | undefined,
+   select: (id: ExperimentItem['id']) => void
+) {
+   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+      if (isEditableTarget(event.target) || hasOpenKeyboardBlockingLayer()) return;
+
+      const key = event.key.toLowerCase();
+      if ((event.metaKey || event.ctrlKey) && key === 'c') {
+         if (!selected?.prompt || !window.getSelection()?.isCollapsed) return;
+         event.preventDefault();
+         void copyText(selected.prompt);
+         return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || (key !== 'j' && key !== 'k')) return;
+
+      const index = ordered.findIndex((experiment) => experiment.id === selected?.id);
+      const next = ordered[index + (key === 'j' ? 1 : -1)];
+      if (!next) return;
+      event.preventDefault();
+      select(next.id);
+      document
+         .querySelector(`[data-experiment="${next.id}"]`)
+         ?.scrollIntoView({ block: 'nearest' });
+   });
+
+   useEffect(() => {
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+   }, []);
 }
 
 function FilterButton({ active, ...props }: React.ComponentProps<'button'> & { active: boolean }) {
