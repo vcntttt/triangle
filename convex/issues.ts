@@ -127,6 +127,20 @@ async function requireProject(ctx: QueryCtx | MutationCtx, ref: string | null | 
    return project;
 }
 
+// Accepts label IDs or case-insensitive names, so filtering needs no prior lookup.
+async function resolveLabelIds(ctx: QueryCtx, refs: string[]) {
+   if (refs.length === 0) return new Set<Id<'labels'>>();
+   const labels = await ctx.db.query('labels').collect();
+   return new Set(
+      refs.map((ref) => {
+         const name = ref.trim().toLowerCase();
+         const label = labels.find((item) => item._id === ref || item.name.toLowerCase() === name);
+         if (!label) throw new Error(`Label not found: ${ref}.`);
+         return label._id;
+      })
+   );
+}
+
 // Accepts an area ID or a case-insensitive area name within the target project.
 async function resolveProjectArea(
    ctx: QueryCtx | MutationCtx,
@@ -1098,7 +1112,7 @@ export const search = query({
       limit: v.optional(v.number()),
    },
    handler: async (ctx, input) => {
-      const labelIds = new Set(input.labelIds ?? []);
+      const labelIds = await resolveLabelIds(ctx, input.labelIds ?? []);
       const statusList = Array.from(new Set(input.statuses ?? []));
       const statuses = new Set(statusList);
       const parseBoundary = (value: string | undefined) =>

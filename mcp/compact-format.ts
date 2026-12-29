@@ -51,10 +51,10 @@ export interface WorkspaceSnapshotView {
    projectStatuses: string[];
    projectPriorities: string[];
    projectAttentions: Array<{ id: string; updateCadenceDays: number | null }>;
-   labels: string[];
+   labels: Array<{ id: string; name: string }>;
    projects: Array<
       CompactProjectMeta & {
-         areas: string[];
+         areas: Array<{ id: string; name: string }>;
       }
    >;
 }
@@ -214,7 +214,7 @@ export function formatWorkspaceText(snapshot: WorkspaceSnapshotView): string {
       `projectStatuses: ${snapshot.projectStatuses.join(', ')}`,
       `priorities: ${snapshot.projectPriorities.join(', ')}`,
       `attentions: ${snapshot.projectAttentions.map((a) => (a.updateCadenceDays ? `${a.id}(${a.updateCadenceDays}d)` : a.id)).join(', ')}`,
-      `labels: ${snapshot.labels.map(sanitizeInline).join(', ')}`,
+      `labels: ${snapshot.labels.map((label) => sanitizeInline(label.name)).join(', ')}`,
       `## Projects (${snapshot.projects.length})`,
    ];
    for (const project of snapshot.projects) {
@@ -227,7 +227,9 @@ export function formatWorkspaceText(snapshot: WorkspaceSnapshotView): string {
          .filter(Boolean)
          .join(' | ');
       const areas =
-         project.areas.length > 0 ? ` | areas:${project.areas.map(sanitizeInline).join(',')}` : '';
+         project.areas.length > 0
+            ? ` | areas:${project.areas.map((area) => sanitizeInline(area.name)).join(',')}`
+            : '';
       const update = project.latestUpdate
          ? ` | update(${shortDate(project.latestUpdate.createdAt)}): ${sanitizeInline(project.latestUpdate.body).slice(0, 140)}${sanitizeInline(project.latestUpdate.body).length > 140 ? '…' : ''}`
          : '';

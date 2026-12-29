@@ -278,7 +278,7 @@ export function createTriangleMcpServer(
       {
          title: 'Triangle workspace',
          description:
-            'Return issue statuses, project statuses, priorities and attentions (with update cadence), projects with effective health, areas, and labels in a single compact read.',
+            'Return issue statuses, project statuses, priorities and attentions (with update cadence), projects with effective health, areas, and labels in a single compact read. format:"json" adds label, area, and update IDs.',
          inputSchema: {
             format: formatSchema.describe('Response format. Defaults to compact text.'),
          },
