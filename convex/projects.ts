@@ -3,7 +3,8 @@ import type { Doc, Id } from './_generated/dataModel';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { releaseProjectDocuments } from './documentRecords';
 import { listIssueStatusOptions } from './issueStatusOptions';
-import { listIssuesNormalized, removeIssueCompletely } from './issues';
+import { listIssuesNormalized, removeIssueCompletely, summarizeIssues } from './issues';
+import { isResolvedIssueStatus } from '../lib/issue-status';
 
 type ProjectHealth = 'no-update' | 'off-track' | 'on-track' | 'at-risk';
 type ProjectSource = 'internal' | 'external';
@@ -341,16 +342,38 @@ async function getProjectById(ctx: QueryCtx | MutationCtx, projectId: Id<'projec
 }
 
 async function findProjectBySlugOrId(ctx: QueryCtx, slugOrId: string) {
+   const trimmed = slugOrId.trim();
+   const lower = trimmed.toLowerCase();
    const bySlug = await ctx.db
       .query('projects')
-      .withIndex('by_slug', (q) => q.eq('slug', slugOrId))
+      .withIndex('by_slug', (q) => q.eq('slug', lower))
       .unique();
 
    if (bySlug) {
       return bySlug;
    }
 
-   return ctx.db.get(slugOrId as Id<'projects'>);
+   const byKey = await ctx.db
+      .query('projects')
+      .withIndex('by_key', (q) => q.eq('key', trimmed.toUpperCase()))
+      .unique();
+   if (byKey) {
+      return byKey;
+   }
+
+   const normalized = ctx.db.normalizeId ? ctx.db.normalizeId('projects', trimmed) : null;
+   if (normalized) {
+      const byId = await ctx.db.get(normalized);
+      if (byId) return byId;
+   }
+
+   if (!ctx.db.normalizeId) {
+      const byId = await ctx.db.get(trimmed as Id<'projects'>);
+      if (byId) return byId;
+   }
+
+   const all = await ctx.db.query('projects').collect();
+   return all.find((project) => project.name.toLowerCase() === lower) ?? null;
 }
 
 async function findOptionById(ctx: QueryCtx | MutationCtx, table: ProjectOptionTable, id: string) {
@@ -570,6 +593,175 @@ export const page = query({
    },
 });
 
+// Single-query workspace snapshot for MCP agents (replaces 15 HTTP round-trips).
+export const workspaceSnapshot = query({
+   args: {},
+   handler: async (ctx) => {
+      const [
+         projects,
+         allAreas,
+         labels,
+         issueStatuses,
+         projectStatuses,
+         projectPriorities,
+         projectAttentions,
+      ] = await Promise.all([
+         ctx.db.query('projects').withIndex('by_updatedAt').order('desc').collect(),
+         ctx.db.query('projectAreas').collect(),
+         ctx.db.query('labels').collect(),
+         listIssueStatusOptions(ctx),
+         listOptions(ctx, 'projectStatuses'),
+         listOptions(ctx, 'projectPriorities'),
+         listOptions(ctx, 'projectAttentions'),
+      ]);
+      const latestUpdates = await Promise.all(
+         projects.map((project) => getLatestProjectUpdate(ctx, project._id))
+      );
+      const areasByProject = new Map<Id<'projects'>, string[]>();
+      for (const area of allAreas.toSorted(
+         (left, right) => left.position - right.position || left.name.localeCompare(right.name)
+      )) {
+         const list = areasByProject.get(area.projectId) ?? [];
+         list.push(area.name);
+         areasByProject.set(area.projectId, list);
+      }
+
+      return {
+         issueStatuses: issueStatuses.map(({ id, type }) => ({ id, type })),
+         projectStatuses: projectStatuses.map(({ id }) => id),
+         projectPriorities: projectPriorities.map(({ id }) => id),
+         projectAttentions: projectAttentions.map(({ id, updateCadenceDays }) => ({
+            id,
+            updateCadenceDays: updateCadenceDays ?? null,
+         })),
+         labels: labels.map((label) => label.name).toSorted((a, b) => a.localeCompare(b)),
+         projects: projects.map((project, index) => {
+            const latestUpdate = latestUpdates[index] ?? null;
+            return {
+               id: project._id,
+               slug: project.slug,
+               key: project.key,
+               name: project.name,
+               status: project.status,
+               priority: project.priority,
+               attention: getProjectAttentionId(project),
+               health: toProjectHealth(project.health ?? latestUpdate?.health ?? 'no-update'),
+               healthSetAt: project.healthSetAt
+                  ? nowIso(project.healthSetAt)
+                  : latestUpdate
+                    ? nowIso(latestUpdate.createdAt)
+                    : null,
+               targetDate: project.targetDate ? nowIso(project.targetDate) : null,
+               areas: areasByProject.get(project._id) ?? [],
+               latestUpdate: latestUpdate
+                  ? {
+                       health: toProjectHealth(latestUpdate.health),
+                       body: latestUpdate.body,
+                       createdAt: nowIso(latestUpdate.createdAt),
+                    }
+                  : null,
+            };
+         }),
+      };
+   },
+});
+
+// Active-first project view for MCP agents: always returns all «Te toca» issues
+// (even in backlog) and explicitly counts omitted backlog/closed issues.
+export const agentView = query({
+   args: {
+      projectSlug: v.string(),
+      includeBacklog: v.optional(v.boolean()),
+      includeClosed: v.optional(v.boolean()),
+   },
+   handler: async (ctx, { projectSlug, includeBacklog = false, includeClosed = false }) => {
+      const [attentionOptions, project] = await Promise.all([
+         listOptions(ctx, 'projectAttentions'),
+         findProjectBySlugOrId(ctx, projectSlug),
+      ]);
+      if (!project) return null;
+
+      const [latestUpdate, areas, rawIssues] = await Promise.all([
+         getLatestProjectUpdate(ctx, project._id),
+         ctx.db
+            .query('projectAreas')
+            .withIndex('by_project_position', (q) => q.eq('projectId', project._id))
+            .collect(),
+         ctx.db
+            .query('issues')
+            .withIndex('by_project', (q) => q.eq('projectId', project._id))
+            .collect(),
+      ]);
+
+      const counts: Record<string, number> = {};
+      for (const issue of rawIssues) {
+         counts[issue.status] = (counts[issue.status] ?? 0) + 1;
+      }
+
+      const areaNames = areas
+         .toSorted(
+            (left, right) => left.position - right.position || left.name.localeCompare(right.name)
+         )
+         .map((area) => area.name);
+
+      const slimProject = {
+         id: project._id,
+         slug: project.slug,
+         key: project.key,
+         name: project.name,
+         status: project.status,
+         priority: project.priority,
+         attention: getProjectAttentionId(project),
+         health: toProjectHealth(project.health ?? latestUpdate?.health ?? 'no-update'),
+         healthSetAt: project.healthSetAt
+            ? nowIso(project.healthSetAt)
+            : latestUpdate
+              ? nowIso(latestUpdate.createdAt)
+              : null,
+         targetDate: project.targetDate ? nowIso(project.targetDate) : null,
+         latestUpdate: latestUpdate
+            ? {
+                 health: toProjectHealth(latestUpdate.health),
+                 body: latestUpdate.body,
+                 createdAt: nowIso(latestUpdate.createdAt),
+              }
+            : null,
+      };
+
+      let omittedBacklog = 0;
+      let omittedClosed = 0;
+      const visible = rawIssues
+         .filter((issue) => {
+            if (isResolvedIssueStatus(issue.status)) {
+               if (!includeClosed) {
+                  omittedClosed++;
+                  return false;
+               }
+               return true;
+            }
+            if (!includeBacklog && issue.status === 'backlog' && !issue.humanAction) {
+               omittedBacklog++;
+               return false;
+            }
+            return true;
+         })
+         .toSorted(
+            (left, right) => left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt
+         );
+
+      return {
+         projectSlug: project.slug,
+         project: slimProject,
+         areas: areaNames,
+         counts,
+         issues: await summarizeIssues(ctx, visible),
+         omittedBacklog,
+         omittedClosed,
+         attentionOptions,
+      };
+   },
+});
+
 export const bySlug = query({
    args: { projectSlug: v.string() },
    handler: async (ctx, { projectSlug }) => {
@@ -644,39 +836,68 @@ export const areas = query({
 export const updatesPage = query({
    args: {},
    handler: async (ctx) => {
-      const [updates, areas] = await Promise.all([
+      const [updates, areas, attentionOptions] = await Promise.all([
          ctx.db.query('projectUpdates').withIndex('by_createdAt').order('desc').collect(),
          ctx.db.query('projectAreas').collect(),
+         listOptions(ctx, 'projectAttentions'),
       ]);
+      const areaById = new Map(areas.map((area) => [area._id, area]));
+      const attentionById = new Map(attentionOptions.map((option) => [option.id, option]));
+      const fallbackAttention =
+         attentionById.get(defaultProjectAttentionId) ?? defaultProjectAttentions[0];
+
+      const uniqueProjectIds = Array.from(
+         new Set([
+            ...updates.map((update) => update.projectId),
+            ...areas.map((area) => area.projectId),
+         ])
+      );
+      const projectDocs = await Promise.all(uniqueProjectIds.map((id) => ctx.db.get(id)));
+      const projectById = new Map(
+         projectDocs
+            .filter((project): project is Doc<'projects'> => project !== null)
+            .map((project) => [project._id, project])
+      );
 
       return {
-         updates: (
-            await Promise.all(
-               updates.map(async (update) => {
-                  const project = await ctx.db.get(update.projectId);
-                  if (!project) return null;
-
-                  return {
-                     ...(await serializeProjectUpdate(ctx, update)),
-                     project: {
-                        id: project._id,
-                        name: project.name,
-                        slug: project.slug,
-                     },
-                  };
-               })
-            )
-         ).filter((update) => update !== null),
-         areas: (
-            await Promise.all(
-               areas.map(async (area) => {
-                  const project = await ctx.db.get(area.projectId);
-                  return project
-                     ? { ...serializeProjectArea(area), projectName: project.name }
-                     : null;
-               })
-            )
-         ).filter((area) => area !== null),
+         updates: updates.flatMap((update) => {
+            const project = projectById.get(update.projectId);
+            if (!project) return [];
+            const areaMentions = (update.areaMentions ?? []).map((mention) => {
+               const area = areaById.get(mention.areaId);
+               return area ? { ...mention, name: area.name, color: area.color } : mention;
+            });
+            const attention =
+               attentionById.get(update.attention ?? defaultProjectAttentionId) ??
+               fallbackAttention;
+            return [
+               {
+                  id: update._id,
+                  projectId: update.projectId,
+                  health: toProjectHealth(update.health),
+                  attention: {
+                     id: attention.id,
+                     name: attention.name,
+                     color: attention.color,
+                     listPosition: attention.listPosition,
+                     boardPosition: attention.boardPosition,
+                  },
+                  body: update.body,
+                  areaMentions,
+                  createdAt: nowIso(update.createdAt),
+                  updatedAt: nowIso(update.updatedAt),
+                  project: {
+                     id: project._id,
+                     name: project.name,
+                     slug: project.slug,
+                  },
+               },
+            ];
+         }),
+         areas: areas.flatMap((area) => {
+            const project = projectById.get(area.projectId);
+            return project ? [{ ...serializeProjectArea(area), projectName: project.name }] : [];
+         }),
          databaseError: null,
          isConnected: true,
       };

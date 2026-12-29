@@ -6,6 +6,7 @@ import type {
    NormalizedIssueBundle,
    NormalizedIssueRow,
 } from '../lib/issue-wire';
+import { createExecutionPath, type ExecutionPathIssue } from '../mcp/execution-path';
 import { listIssueDocuments } from './documentRecords';
 import { applyIssueStatusAutomations } from './issueAutomations';
 import { listIssueStatusOptions } from './issueStatusOptions';
@@ -15,6 +16,66 @@ import { listOptions } from './projects';
 const nowIso = (value: number) => new Date(value).toISOString();
 const toNullable = <T>(value: T | undefined): T | null => value ?? null;
 const defaultIssueEnvironment = 'development' as const;
+
+const priorityRank: Record<string, number> = {
+   'urgent': 0,
+   'high': 1,
+   'medium': 2,
+   'low': 3,
+   'no-priority': 4,
+};
+
+// Accepts either an internal Convex ID or a human-readable identifier like PON-159.
+async function resolveIssueDoc(ctx: QueryCtx | MutationCtx, raw: string) {
+   const trimmed = raw.trim();
+   if (!trimmed) return null;
+   const normalized = ctx.db.normalizeId ? ctx.db.normalizeId('issues', trimmed) : null;
+   if (normalized) {
+      const byId = await ctx.db.get(normalized);
+      if (byId) return byId;
+   }
+   const byIdent = await ctx.db
+      .query('issues')
+      .withIndex('by_identifier', (q) => q.eq('identifier', trimmed.toUpperCase()))
+      .unique();
+   if (byIdent) return byIdent;
+   // Fallback for in-memory test fixtures without normalizeId.
+   if (!ctx.db.normalizeId) {
+      return ctx.db.get(trimmed as Id<'issues'>);
+   }
+   return null;
+}
+
+async function resolveProjectRef(ctx: QueryCtx | MutationCtx, ref: string | undefined) {
+   if (!ref?.trim()) return null;
+   const trimmed = ref.trim();
+   const normalized = ctx.db.normalizeId ? ctx.db.normalizeId('projects', trimmed) : null;
+   if (normalized) {
+      const byId = await ctx.db.get(normalized);
+      if (byId) return byId;
+   }
+   const lower = trimmed.toLowerCase();
+   const bySlug = await ctx.db
+      .query('projects')
+      .withIndex('by_slug', (q) => q.eq('slug', lower))
+      .unique();
+   if (bySlug) return bySlug;
+   const byKey = await ctx.db
+      .query('projects')
+      .withIndex('by_key', (q) => q.eq('key', trimmed.toUpperCase()))
+      .unique();
+   if (byKey) return byKey;
+   const all = await ctx.db.query('projects').collect();
+   return (
+      all.find(
+         (project) =>
+            project._id === trimmed ||
+            project.slug.toLowerCase() === lower ||
+            project.key.toLowerCase() === lower ||
+            project.name.toLowerCase() === lower
+      ) ?? null
+   );
+}
 async function getStatusOption(ctx: MutationCtx, status: string) {
    const stored = await ctx.db
       .query('issueStatuses')
@@ -22,6 +83,11 @@ async function getStatusOption(ctx: MutationCtx, status: string) {
       .unique();
    if (stored) return stored.deletedAt === undefined ? stored : null;
    return defaultIssueStatuses.find((item) => item.id === status) ?? null;
+}
+
+async function unknownStatusError(ctx: MutationCtx, status: string) {
+   const valid = (await listIssueStatusOptions(ctx)).map((option) => option.id).join(', ');
+   return new Error(`Unknown issue status: ${status}. Valid statuses: ${valid}.`);
 }
 
 async function getStatusType(ctx: MutationCtx, statusId: string): Promise<string | null> {
@@ -246,7 +312,7 @@ export async function listIssuesNormalized(
 
 async function assertCanEnterStatus(ctx: MutationCtx, issueId: Id<'issues'>, status: string) {
    const option = await getStatusOption(ctx, status);
-   if (!option) throw new Error(`Unknown issue status: ${status}.`);
+   if (!option) throw await unknownStatusError(ctx, status);
    if (option.type === 'unstarted') return;
    const relations = await ctx.db
       .query('issueRelations')
@@ -667,31 +733,75 @@ export const detail = query({
 });
 
 // One flat row per issue, without descriptions: enough to choose issues, cheap for agents to read.
-async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
-   const [projects, areas, labels, relations, statusOptions] = await Promise.all([
-      ctx.db.query('projects').collect(),
-      ctx.db.query('projectAreas').collect(),
-      ctx.db.query('labels').collect(),
-      ctx.db.query('issueRelations').collect(),
+// Loads only referenced projects, areas, labels, and relations to avoid full-table scans on filtered queries.
+export async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
+   if (issues.length === 0) return [];
+
+   const uniqueProjectIds = Array.from(
+      new Set(issues.flatMap((issue) => (issue.projectId ? [issue.projectId] : [])))
+   );
+   const uniqueAreaIds = Array.from(
+      new Set(issues.flatMap((issue) => (issue.areaId ? [issue.areaId] : [])))
+   );
+   const uniqueLabelIds = Array.from(new Set(issues.flatMap((issue) => issue.labelIds)));
+
+   const useIndexedRelations = issues.length <= 60;
+   const [projectDocs, areaDocs, labelDocs, relations, statusOptions] = await Promise.all([
+      Promise.all(uniqueProjectIds.map((id) => ctx.db.get(id))),
+      Promise.all(uniqueAreaIds.map((id) => ctx.db.get(id))),
+      Promise.all(uniqueLabelIds.map((id) => ctx.db.get(id))),
+      useIndexedRelations
+         ? Promise.all(
+              issues.map((issue) =>
+                 ctx.db
+                    .query('issueRelations')
+                    .withIndex('by_blocked', (q) => q.eq('blockedIssueId', issue._id))
+                    .collect()
+              )
+           ).then((groups) => groups.flat())
+         : ctx.db.query('issueRelations').collect(),
       listIssueStatusOptions(ctx),
    ]);
    const resolvedStatuses = new Set([
       'archived',
       ...statusOptions.flatMap((option) => (option.type === 'completed' ? [option.id] : [])),
    ]);
-   const projectSlugs = new Map(projects.map((project) => [project._id, project.slug]));
-   const areaNames = new Map(areas.map((area) => [area._id, area.name]));
-   const labelNames = new Map(labels.map((label) => [label._id, label.name]));
+   const projectSlugs = new Map(
+      projectDocs
+         .filter((project): project is Doc<'projects'> => project !== null)
+         .map((project) => [project._id, project.slug])
+   );
+   const areaNames = new Map(
+      areaDocs
+         .filter((area): area is Doc<'projectAreas'> => area !== null)
+         .map((area) => [area._id, area.name])
+   );
+   const labelNames = new Map(
+      labelDocs
+         .filter((label): label is Doc<'labels'> => label !== null)
+         .map((label) => [label._id, label.name])
+   );
    const known = new Map(issues.map((issue) => [issue._id, issue]));
-   const related = relations.filter((relation) => known.has(relation.blockedIssueId));
+   const related = useIndexedRelations
+      ? relations
+      : relations.filter((relation) => known.has(relation.blockedIssueId));
    const missingIds = new Set(
       [
          ...related.map((relation) => relation.blockerIssueId),
-         ...issues.flatMap((issue) => issue.parentIssueId ?? []),
+         ...issues.flatMap((issue) => (issue.parentIssueId ? [issue.parentIssueId] : [])),
       ].filter((id) => !known.has(id))
    );
    for (const issue of await Promise.all(Array.from(missingIds, (id) => ctx.db.get(id)))) {
       if (issue) known.set(issue._id, issue);
+   }
+
+   const blockersByIssue = new Map<Id<'issues'>, string[]>();
+   for (const relation of related) {
+      const blocker = known.get(relation.blockerIssueId);
+      if (!blocker || resolvedStatuses.has(blocker.status)) continue;
+      const list = blockersByIssue.get(relation.blockedIssueId) ?? [];
+      list.push(blocker.identifier);
+      blockersByIssue.set(relation.blockedIssueId, list);
    }
 
    return issues.map((issue) => ({
@@ -704,31 +814,297 @@ async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
       area: (issue.areaId && areaNames.get(issue.areaId)) ?? null,
       labels: issue.labelIds.flatMap((id) => labelNames.get(id) ?? []),
       parent: (issue.parentIssueId && known.get(issue.parentIssueId)?.identifier) ?? null,
-      blockedBy: related.flatMap((relation) => {
-         if (relation.blockedIssueId !== issue._id) return [];
-         const blocker = known.get(relation.blockerIssueId);
-         return blocker && !resolvedStatuses.has(blocker.status) ? [blocker.identifier] : [];
-      }),
+      blockedBy: blockersByIssue.get(issue._id) ?? [],
       humanAction: toNullable(issue.humanAction),
       dueDate: issue.dueDate ? nowIso(issue.dueDate) : null,
       updatedAt: nowIso(issue.updatedAt),
    }));
 }
 
+// Traverses only the objective issues and their transitive blockers using indexes,
+// instead of loading every issue in the workspace via issues:page.
+export const executionPath = query({
+   args: {
+      objectiveIdentifiers: v.array(v.string()),
+      includeCompleted: v.optional(v.boolean()),
+   },
+   handler: async (ctx, { objectiveIdentifiers, includeCompleted }) => {
+      const normalized = Array.from(
+         new Set(objectiveIdentifiers.map((identifier) => identifier.trim().toUpperCase()))
+      ).filter(Boolean);
+
+      const [objectiveDocs, statusOptions] = await Promise.all([
+         Promise.all(
+            normalized.map((identifier) =>
+               ctx.db
+                  .query('issues')
+                  .withIndex('by_identifier', (q) => q.eq('identifier', identifier))
+                  .unique()
+            )
+         ),
+         listIssueStatusOptions(ctx),
+      ]);
+
+      const missing = normalized.filter((_, index) => objectiveDocs[index] === null);
+      if (missing.length > 0) {
+         throw new Error(`Unknown objective identifiers: ${missing.join(', ')}.`);
+      }
+
+      const objectiveIds = new Set(objectiveDocs.map((doc) => doc!._id));
+      const issueMap = new Map<Id<'issues'>, Doc<'issues'>>();
+      const blockedByEdges = new Map<Id<'issues'>, Id<'issues'>[]>();
+      const blocksEdges = new Map<Id<'issues'>, Id<'issues'>[]>();
+      const queue: Doc<'issues'>[] = [];
+
+      for (const doc of objectiveDocs) {
+         if (doc && !issueMap.has(doc._id)) {
+            issueMap.set(doc._id, doc);
+            queue.push(doc);
+         }
+      }
+
+      while (queue.length > 0) {
+         const batch = queue.splice(0, queue.length);
+         const relationGroups = await Promise.all(
+            batch.map((issue) =>
+               ctx.db
+                  .query('issueRelations')
+                  .withIndex('by_blocked', (q) => q.eq('blockedIssueId', issue._id))
+                  .collect()
+            )
+         );
+         const unseenIds = new Set<Id<'issues'>>();
+         batch.forEach((issue, index) => {
+            const blockerIds = relationGroups[index]!.map((relation) => relation.blockerIssueId);
+            blockedByEdges.set(issue._id, blockerIds);
+            for (const blockerId of blockerIds) {
+               const list = blocksEdges.get(blockerId) ?? [];
+               list.push(issue._id);
+               blocksEdges.set(blockerId, list);
+               if (!issueMap.has(blockerId)) unseenIds.add(blockerId);
+            }
+         });
+         if (unseenIds.size > 0) {
+            const fetched = await Promise.all(Array.from(unseenIds, (id) => ctx.db.get(id)));
+            for (const doc of fetched) {
+               if (doc && !issueMap.has(doc._id)) {
+                  issueMap.set(doc._id, doc);
+                  queue.push(doc);
+               }
+            }
+         }
+      }
+
+      const nodes = Array.from(issueMap.values());
+      const uniqueProjectIds = Array.from(
+         new Set(nodes.flatMap((doc) => (doc.projectId ? [doc.projectId] : [])))
+      );
+      const uniqueAreaIds = Array.from(
+         new Set(nodes.flatMap((doc) => (doc.areaId ? [doc.areaId] : [])))
+      );
+      const uniqueLabelIds = Array.from(new Set(nodes.flatMap((doc) => doc.labelIds)));
+      const uniqueParentIds = Array.from(
+         new Set(
+            nodes.flatMap((doc) =>
+               doc.parentIssueId && !issueMap.has(doc.parentIssueId) ? [doc.parentIssueId] : []
+            )
+         )
+      );
+
+      const objectiveList = objectiveDocs.filter((doc): doc is Doc<'issues'> => doc !== null);
+      const [
+         projectDocs,
+         areaDocs,
+         labelDocs,
+         parentDocs,
+         subissueGroups,
+         objectiveComments,
+         objectiveArtifacts,
+         objectiveDocuments,
+      ] = await Promise.all([
+         Promise.all(uniqueProjectIds.map((id) => ctx.db.get(id))),
+         Promise.all(uniqueAreaIds.map((id) => ctx.db.get(id))),
+         Promise.all(uniqueLabelIds.map((id) => ctx.db.get(id))),
+         Promise.all(uniqueParentIds.map((id) => ctx.db.get(id))),
+         Promise.all(
+            nodes.map((doc) =>
+               ctx.db
+                  .query('issues')
+                  .withIndex('by_parent_issue', (q) => q.eq('parentIssueId', doc._id))
+                  .collect()
+            )
+         ),
+         Promise.all(
+            objectiveList.map((doc) =>
+               ctx.db
+                  .query('issueComments')
+                  .withIndex('by_issue_createdAt', (q) => q.eq('issueId', doc._id))
+                  .collect()
+            )
+         ),
+         Promise.all(
+            objectiveList.map((doc) =>
+               ctx.db
+                  .query('issueArtifacts')
+                  .withIndex('by_issue_createdAt', (q) => q.eq('issueId', doc._id))
+                  .collect()
+            )
+         ),
+         Promise.all(objectiveList.map((doc) => listIssueDocuments(ctx, doc._id))),
+      ]);
+
+      const commentsByObjective = new Map(
+         objectiveList.map((doc, index) => [
+            doc._id,
+            objectiveComments[index]!.map((comment) => ({
+               authorId: comment.authorId,
+               kind: comment.kind,
+               body: comment.body,
+               createdAt: nowIso(comment.createdAt),
+            })),
+         ])
+      );
+      const artifactsByObjective = new Map(
+         objectiveList.map((doc, index) => [
+            doc._id,
+            objectiveArtifacts[index]!.map((artifact) => ({
+               kind: artifact.kind,
+               title: artifact.title,
+               url: artifact.url,
+               description: toNullable(artifact.description),
+            })),
+         ])
+      );
+      const documentsByObjective = new Map(
+         objectiveList.map((doc, index) => [
+            doc._id,
+            objectiveDocuments[index]!.map((document) => ({
+               id: document.id,
+               title: document.title,
+               path: document.path,
+            })),
+         ])
+      );
+
+      const projectsById = new Map(
+         projectDocs
+            .filter((project): project is Doc<'projects'> => project !== null)
+            .map((project) => [project._id, project])
+      );
+      const areasById = new Map(
+         areaDocs
+            .filter((area): area is Doc<'projectAreas'> => area !== null)
+            .map((area) => [area._id, area])
+      );
+      const labelsById = new Map(
+         labelDocs
+            .filter((label): label is Doc<'labels'> => label !== null)
+            .map((label) => [label._id, label])
+      );
+      const parentsById = new Map<Id<'issues'>, Doc<'issues'>>(issueMap);
+      for (const parent of parentDocs) {
+         if (parent) parentsById.set(parent._id, parent);
+      }
+
+      const pathIssues: ExecutionPathIssue[] = nodes
+         .toSorted(
+            (left, right) => left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt
+         )
+         .map((doc) => {
+            const nodeIndex = nodes.indexOf(doc);
+            const project = doc.projectId ? projectsById.get(doc.projectId) : undefined;
+            const area = doc.areaId ? areasById.get(doc.areaId) : undefined;
+            const parent = doc.parentIssueId ? parentsById.get(doc.parentIssueId) : undefined;
+            const subissues = (subissueGroups[nodeIndex] ?? [])
+               .toSorted((left, right) => right.rank.localeCompare(left.rank))
+               .map((child) => ({
+                  id: child._id,
+                  identifier: child.identifier,
+                  title: child.title,
+                  status: child.status,
+               }));
+            const blockedBy = (blockedByEdges.get(doc._id) ?? [])
+               .map((id) => issueMap.get(id))
+               .filter((blocker): blocker is Doc<'issues'> => blocker !== undefined)
+               .map((blocker) => ({
+                  id: blocker._id,
+                  identifier: blocker.identifier,
+                  title: blocker.title,
+                  status: blocker.status,
+               }));
+            const blocks = (blocksEdges.get(doc._id) ?? [])
+               .map((id) => issueMap.get(id))
+               .filter((blocked): blocked is Doc<'issues'> => blocked !== undefined)
+               .map((blocked) => ({
+                  id: blocked._id,
+                  identifier: blocked.identifier,
+                  title: blocked.title,
+                  status: blocked.status,
+               }));
+
+            const isObjective = objectiveIds.has(doc._id);
+            return {
+               id: doc._id,
+               identifier: doc.identifier,
+               title: doc.title,
+               // Objectives carry full execution context (description, comments, artifacts, documents)
+               // so agents do not need a redundant follow-up triangle_get_issue call.
+               description: isObjective ? toNullable(doc.description) : null,
+               status: doc.status,
+               priority: doc.priority,
+               assigneeId: toNullable(doc.assigneeId),
+               estimatedHours: toNullable(doc.estimatedHours),
+               dueDate: doc.dueDate ? nowIso(doc.dueDate) : null,
+               ...(doc.humanAction ? { humanAction: doc.humanAction } : {}),
+               ...(isObjective && doc.resolution ? { resolution: doc.resolution } : {}),
+               project: project
+                  ? { id: project._id, name: project.name, slug: project.slug }
+                  : null,
+               area: area ? { id: area._id, name: area.name } : null,
+               labels: doc.labelIds.flatMap((id) => {
+                  const label = labelsById.get(id);
+                  return label ? [{ id: label._id, name: label.name }] : [];
+               }),
+               parentIssue: parent
+                  ? { id: parent._id, identifier: parent.identifier, title: parent.title }
+                  : null,
+               subissues,
+               blockedBy,
+               blocks,
+               ...(isObjective
+                  ? {
+                       comments: commentsByObjective.get(doc._id) ?? [],
+                       artifacts: artifactsByObjective.get(doc._id) ?? [],
+                       documents: documentsByObjective.get(doc._id) ?? [],
+                    }
+                  : {}),
+            };
+         });
+
+      return createExecutionPath(pathIssues, statusOptions, objectiveIdentifiers, includeCompleted);
+   },
+});
+
 export const search = query({
    args: {
       projectId: v.optional(v.string()),
+      project: v.optional(v.string()),
+      query: v.optional(v.string()),
       labelIds: v.optional(v.array(v.string())),
       statuses: v.optional(v.array(v.string())),
+      excludeClosed: v.optional(v.boolean()),
+      readyOnly: v.optional(v.boolean()),
       createdBefore: v.optional(v.string()),
       createdAfter: v.optional(v.string()),
       updatedBefore: v.optional(v.string()),
       updatedAfter: v.optional(v.string()),
       awaitingHuman: v.optional(v.boolean()),
+      limit: v.optional(v.number()),
    },
    handler: async (ctx, input) => {
       const labelIds = new Set(input.labelIds ?? []);
-      const statuses = new Set(input.statuses ?? []);
+      const statusList = Array.from(new Set(input.statuses ?? []));
+      const statuses = new Set(statusList);
       const parseBoundary = (value: string | undefined) =>
          value === undefined ? undefined : new Date(value).getTime();
       const createdBefore = parseBoundary(input.createdBefore);
@@ -744,66 +1120,161 @@ export const search = query({
          if (value !== undefined && Number.isNaN(value))
             throw new Error(`${name} must be ISO 8601.`);
       }
-      const candidates = await (input.projectId
-         ? ctx.db
-              .query('issues')
-              .withIndex('by_project', (q) => q.eq('projectId', input.projectId as Id<'projects'>))
-              .collect()
-         : ctx.db.query('issues').withIndex('by_rank').collect());
+      let resolvedProjectId: Id<'projects'> | undefined;
+      if (input.projectId) {
+         resolvedProjectId = input.projectId as Id<'projects'>;
+      } else if (input.project) {
+         const matched = await resolveProjectRef(ctx, input.project);
+         if (!matched) return [];
+         resolvedProjectId = matched._id;
+      }
+
+      const needle = input.query?.trim().toLowerCase();
+      const statusOptions =
+         input.excludeClosed || input.readyOnly ? await listIssueStatusOptions(ctx) : [];
+      const closedStatuses = new Set([
+         'archived',
+         'canceled',
+         'cancelled',
+         ...statusOptions.flatMap((option) => (option.type === 'completed' ? [option.id] : [])),
+      ]);
+
+      let candidates: Doc<'issues'>[];
+      if (resolvedProjectId && statusList.length > 0) {
+         candidates = (
+            await Promise.all(
+               statusList.map((status) =>
+                  ctx.db
+                     .query('issues')
+                     .withIndex('by_project_status', (q) =>
+                        q.eq('projectId', resolvedProjectId).eq('status', status)
+                     )
+                     .collect()
+               )
+            )
+         ).flat();
+      } else if (resolvedProjectId && (updatedAfter !== undefined || updatedBefore !== undefined)) {
+         candidates = await ctx.db
+            .query('issues')
+            .withIndex('by_project_updatedAt', (q) => {
+               const scoped = q.eq('projectId', resolvedProjectId);
+               if (updatedAfter !== undefined && updatedBefore !== undefined) {
+                  return scoped.gt('updatedAt', updatedAfter).lt('updatedAt', updatedBefore);
+               }
+               if (updatedAfter !== undefined) return scoped.gt('updatedAt', updatedAfter);
+               return scoped.lt('updatedAt', updatedBefore!);
+            })
+            .collect();
+      } else if (statusList.length > 0) {
+         candidates = (
+            await Promise.all(
+               statusList.map((status) =>
+                  ctx.db
+                     .query('issues')
+                     .withIndex('by_status', (q) => q.eq('status', status))
+                     .collect()
+               )
+            )
+         ).flat();
+      } else if (updatedAfter !== undefined || updatedBefore !== undefined) {
+         candidates = await ctx.db
+            .query('issues')
+            .withIndex('by_updatedAt', (q) => {
+               if (updatedAfter !== undefined && updatedBefore !== undefined) {
+                  return q.gt('updatedAt', updatedAfter).lt('updatedAt', updatedBefore);
+               }
+               if (updatedAfter !== undefined) return q.gt('updatedAt', updatedAfter);
+               return q.lt('updatedAt', updatedBefore!);
+            })
+            .collect();
+      } else if (resolvedProjectId) {
+         candidates = await ctx.db
+            .query('issues')
+            .withIndex('by_project', (q) => q.eq('projectId', resolvedProjectId))
+            .collect();
+      } else {
+         candidates = await ctx.db.query('issues').withIndex('by_rank').collect();
+      }
       const matches = candidates
          .filter(
             (issue) =>
                (statuses.size === 0 || statuses.has(issue.status)) &&
+               (!input.excludeClosed && !input.readyOnly
+                  ? true
+                  : !closedStatuses.has(issue.status)) &&
+               (!input.readyOnly || issue.humanAction === undefined) &&
                (labelIds.size === 0 || issue.labelIds.some((id) => labelIds.has(id))) &&
                (!input.awaitingHuman || issue.humanAction !== undefined) &&
+               (!needle ||
+                  issue.identifier.toLowerCase().includes(needle) ||
+                  issue.title.toLowerCase().includes(needle)) &&
                (createdBefore === undefined || issue.createdAt < createdBefore) &&
                (createdAfter === undefined || issue.createdAt > createdAfter) &&
                (updatedBefore === undefined || issue.updatedAt < updatedBefore) &&
                (updatedAfter === undefined || issue.updatedAt > updatedAfter)
          )
-         .toSorted(
-            (left, right) => left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt
-         );
-      return summarizeIssues(ctx, matches);
+         .toSorted((left, right) => {
+            if (input.readyOnly) {
+               const pDiff =
+                  (priorityRank[left.priority] ?? 99) - (priorityRank[right.priority] ?? 99);
+               if (pDiff !== 0) return pDiff;
+            }
+            return left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt;
+         });
+      const summarized = await summarizeIssues(ctx, matches);
+      const filtered = input.readyOnly
+         ? summarized.filter((row) => row.blockedBy.length === 0)
+         : summarized;
+      const limit =
+         input.limit !== undefined && input.limit > 0 ? Math.floor(input.limit) : undefined;
+      return limit ? filtered.slice(0, limit) : filtered;
    },
 });
 
 export const globalSearch = query({
    args: { query: v.string() },
    handler: async (ctx, { query: rawQuery }) => {
-      const query = rawQuery.trim().toLowerCase();
-      if (!query) return { issues: [], projects: [] };
+      const trimmed = rawQuery.trim();
+      const queryLower = trimmed.toLowerCase();
+      if (!queryLower) return { issues: [], projects: [] };
 
-      const [issues, projects] = await Promise.all([
-         ctx.db.query('issues').collect(),
+      const [byIdentifier, byTitle, projects] = await Promise.all([
+         ctx.db
+            .query('issues')
+            .withIndex('by_identifier', (q) => q.eq('identifier', trimmed.toUpperCase()))
+            .unique(),
+         ctx.db
+            .query('issues')
+            .withSearchIndex('search_title', (q) => q.search('title', trimmed))
+            .take(12),
          ctx.db.query('projects').collect(),
       ]);
       const projectById = new Map(projects.map((project) => [project._id, project]));
+      const seen = new Set<Id<'issues'>>();
+      const matchedIssues: Doc<'issues'>[] = [];
+      for (const issue of [byIdentifier, ...byTitle]) {
+         if (!issue || seen.has(issue._id)) continue;
+         seen.add(issue._id);
+         matchedIssues.push(issue);
+      }
 
       return {
-         issues: issues
-            .filter(
-               (issue) =>
-                  issue.identifier.toLowerCase().includes(query) ||
-                  issue.title.toLowerCase().includes(query)
-            )
-            .slice(0, 12)
-            .map((issue) => {
-               const project = issue.projectId ? projectById.get(issue.projectId) : undefined;
-               return {
-                  id: issue._id,
-                  identifier: issue.identifier,
-                  title: issue.title,
-                  project: project
-                     ? { id: project._id, name: project.name, slug: project.slug }
-                     : null,
-               };
-            }),
+         issues: matchedIssues.slice(0, 12).map((issue) => {
+            const project = issue.projectId ? projectById.get(issue.projectId) : undefined;
+            return {
+               id: issue._id,
+               identifier: issue.identifier,
+               title: issue.title,
+               project: project
+                  ? { id: project._id, name: project.name, slug: project.slug }
+                  : null,
+            };
+         }),
          projects: projects
             .filter(
                (project) =>
-                  project.name.toLowerCase().includes(query) ||
-                  project.key.toLowerCase().includes(query)
+                  project.name.toLowerCase().includes(queryLower) ||
+                  project.key.toLowerCase().includes(queryLower)
             )
             .slice(0, 8)
             .map((project) => ({
@@ -956,7 +1427,7 @@ export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInpu
    const numbers = await prepareIssueNumbers(ctx, project?.key ?? 'TRI');
    const { identifier, projectIssueNumber } = await numbers.nextIdentifier();
    if (!(await getStatusOption(ctx, input.status))) {
-      throw new Error(`Unknown issue status: ${input.status}.`);
+      throw await unknownStatusError(ctx, input.status);
    }
    const now = Date.now();
    const issueId = await ctx.db.insert('issues', {
@@ -1056,7 +1527,7 @@ export const createWithSubissues = mutation({
       ]);
       const { identifier, projectIssueNumber } = await numbers.nextIdentifier();
       if (!(await getStatusOption(ctx, input.status))) {
-         throw new Error(`Unknown issue status: ${input.status}.`);
+         throw await unknownStatusError(ctx, input.status);
       }
       const now = Date.now();
       const issueId = await ctx.db.insert('issues', {
@@ -1155,9 +1626,9 @@ export const update = mutation({
       humanAction: v.optional(v.union(v.string(), v.null())),
    },
    handler: async (ctx, { issueId, ...input }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) return null;
+      const id = issue._id;
       const project =
          input.projectId !== undefined
             ? await findProjectById(ctx, input.projectId)
@@ -1441,9 +1912,9 @@ export const setStatus = mutation({
       advanceParent: v.optional(v.boolean()),
    },
    handler: async (ctx, { issueId, status, cascadeChildren, advanceParent }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) return null;
+      const id = issue._id;
 
       const now = Date.now();
       await transitionIssueStatus(ctx, issue, status, now);
@@ -1493,9 +1964,9 @@ export const setStatus = mutation({
 export const close = mutation({
    args: { issueId: v.string(), resolution: v.string() },
    handler: async (ctx, { issueId, resolution }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) throw new Error('Issue not found.');
+      const id = issue._id;
       const normalizedResolution = resolution.trim();
       if (!normalizedResolution) throw new Error('Resolution is required.');
       const now = Date.now();
@@ -1509,9 +1980,9 @@ export const close = mutation({
 export const assign = mutation({
    args: { issueId: v.string(), assigneeId: v.union(v.string(), v.null()) },
    handler: async (ctx, { issueId, assigneeId }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) throw new Error('Issue not found.');
+      const id = issue._id;
       if (assigneeId !== null && assigneeId !== 'me') {
          throw new Error('Triangle is personal; the only assignable user ID is me.');
       }
@@ -1534,9 +2005,9 @@ export const assign = mutation({
 export const claim = mutation({
    args: { issueId: v.string() },
    handler: async (ctx, { issueId }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) throw new Error('Issue not found.');
+      const id = issue._id;
       const profile = await ctx.db
          .query('viewerProfiles')
          .withIndex('by_singletonKey', (q) => q.eq('singletonKey', 'me'))
@@ -1566,8 +2037,9 @@ export const addComment = mutation({
       authorId: v.optional(v.string()),
    },
    handler: async (ctx, { issueId, body, kind, authorId }) => {
-      const id = issueId as Id<'issues'>;
-      if (!(await ctx.db.get(id))) throw new Error('Issue not found.');
+      const issue = await resolveIssueDoc(ctx, issueId);
+      if (!issue) throw new Error('Issue not found.');
+      const id = issue._id;
       const normalizedBody = body.trim();
       if (!normalizedBody) throw new Error('Comment body is required.');
       const now = Date.now();
@@ -1587,12 +2059,14 @@ export const addComment = mutation({
 export const activityAfterTriage = query({
    args: { issueId: v.string(), triageNoteId: v.string() },
    handler: async (ctx, { issueId, triageNoteId }) => {
-      const id = issueId as Id<'issues'>;
+      const resolved = await resolveIssueDoc(ctx, issueId);
+      if (!resolved) throw new Error('Issue not found.');
+      const id = resolved._id;
       const note = await ctx.db.get(triageNoteId as Id<'issueComments'>);
       if (!note || note.issueId !== id || note.kind !== 'triage-note') {
          throw new Error('Triage note not found for this issue.');
       }
-      const [comments, artifacts, issue] = await Promise.all([
+      const [comments, artifacts] = await Promise.all([
          ctx.db
             .query('issueComments')
             .withIndex('by_issue_createdAt', (q) =>
@@ -1605,9 +2079,8 @@ export const activityAfterTriage = query({
                q.eq('issueId', id).gte('createdAt', note.createdAt)
             )
             .collect(),
-         ctx.db.get(id),
       ]);
-      if (!issue) throw new Error('Issue not found.');
+      const issue = resolved;
       const laterComments = comments.filter(
          (comment) => comment._creationTime > note._creationTime
       );
@@ -1651,8 +2124,9 @@ export const addArtifact = mutation({
       description: v.optional(v.string()),
    },
    handler: async (ctx, input) => {
-      const issueId = input.issueId as Id<'issues'>;
-      if (!(await ctx.db.get(issueId))) throw new Error('Issue not found.');
+      const targetIssue = await resolveIssueDoc(ctx, input.issueId);
+      if (!targetIssue) throw new Error('Issue not found.');
+      const issueId = targetIssue._id;
       const title = input.title.trim();
       if (!title) throw new Error('Artifact title is required.');
       let url: URL;
@@ -1689,20 +2163,20 @@ export const addArtifact = mutation({
 export const addBlocker = mutation({
    args: { blockedIssueId: v.string(), blockerIssueId: v.string() },
    handler: async (ctx, input) => {
-      const blockedIssueId = input.blockedIssueId as Id<'issues'>;
-      const blockerIssueId = input.blockerIssueId as Id<'issues'>;
-      if (blockedIssueId === blockerIssueId) throw new Error('An issue cannot block itself.');
-      const [blocked, blocker, existing] = await Promise.all([
-         ctx.db.get(blockedIssueId),
-         ctx.db.get(blockerIssueId),
-         ctx.db
-            .query('issueRelations')
-            .withIndex('by_pair', (q) =>
-               q.eq('blockerIssueId', blockerIssueId).eq('blockedIssueId', blockedIssueId)
-            )
-            .unique(),
+      const [blocked, blocker] = await Promise.all([
+         resolveIssueDoc(ctx, input.blockedIssueId),
+         resolveIssueDoc(ctx, input.blockerIssueId),
       ]);
       if (!blocked || !blocker) throw new Error('Issue not found.');
+      const blockedIssueId = blocked._id;
+      const blockerIssueId = blocker._id;
+      if (blockedIssueId === blockerIssueId) throw new Error('An issue cannot block itself.');
+      const existing = await ctx.db
+         .query('issueRelations')
+         .withIndex('by_pair', (q) =>
+            q.eq('blockerIssueId', blockerIssueId).eq('blockedIssueId', blockedIssueId)
+         )
+         .unique();
       const blockedType = await getStatusType(ctx, blocked.status);
       const blockerResolved =
          (await getStatusType(ctx, blocker.status)) === 'completed' ||
@@ -1724,17 +2198,19 @@ export const addBlocker = mutation({
             .collect();
          stack.push(...outgoing.map((relation) => relation.blockedIssueId));
       }
+      const now = Date.now();
       const relationId = await ctx.db.insert('issueRelations', {
          blockerIssueId,
          blockedIssueId,
-         createdAt: Date.now(),
+         createdAt: now,
       });
+      await ctx.db.patch(blockedIssueId, { updatedAt: now });
       await recordIssueActivity(ctx, {
          issueId: blockedIssueId,
          type: 'blocker_added',
          message: 'added a blocker',
          toValue: blocker.identifier,
-         createdAt: Date.now(),
+         createdAt: now,
       });
       return relationId;
    },
@@ -1743,23 +2219,27 @@ export const addBlocker = mutation({
 export const removeBlocker = mutation({
    args: { blockedIssueId: v.string(), blockerIssueId: v.string() },
    handler: async (ctx, input) => {
+      const [blocked, blocker] = await Promise.all([
+         resolveIssueDoc(ctx, input.blockedIssueId),
+         resolveIssueDoc(ctx, input.blockerIssueId),
+      ]);
+      if (!blocked || !blocker) return false;
       const relation = await ctx.db
          .query('issueRelations')
          .withIndex('by_pair', (q) =>
-            q
-               .eq('blockerIssueId', input.blockerIssueId as Id<'issues'>)
-               .eq('blockedIssueId', input.blockedIssueId as Id<'issues'>)
+            q.eq('blockerIssueId', blocker._id).eq('blockedIssueId', blocked._id)
          )
          .unique();
       if (relation) {
-         const blocker = await ctx.db.get(relation.blockerIssueId);
+         const now = Date.now();
          await ctx.db.delete(relation._id);
+         await ctx.db.patch(relation.blockedIssueId, { updatedAt: now });
          await recordIssueActivity(ctx, {
             issueId: relation.blockedIssueId,
             type: 'blocker_removed',
             message: 'removed a blocker',
-            fromValue: blocker?.identifier,
-            createdAt: Date.now(),
+            fromValue: blocker.identifier,
+            createdAt: now,
          });
       }
       return relation !== null;
@@ -1769,9 +2249,9 @@ export const removeBlocker = mutation({
 export const archive = mutation({
    args: { issueId: v.string() },
    handler: async (ctx, { issueId }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) return null;
+      const id = issue._id;
 
       await transitionIssueStatus(ctx, issue, 'archived', Date.now(), { validate: false });
 
@@ -1899,11 +2379,10 @@ export const deleteAttachment = mutation({
 export const remove = mutation({
    args: { issueId: v.string() },
    handler: async (ctx, { issueId }) => {
-      const id = issueId as Id<'issues'>;
-      const issue = await ctx.db.get(id);
+      const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) return false;
 
-      await removeIssueCompletely(ctx, id);
+      await removeIssueCompletely(ctx, issue._id);
 
       return true;
    },
