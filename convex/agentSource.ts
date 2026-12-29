@@ -16,3 +16,6 @@ export const agentSource = v.object({
 });
 
 export type AgentSource = Infer<typeof agentSource>;
+
+// Lines a version added and removed. Apart from textVersions.ts for the same reason.
+export const lineChanges = v.object({ added: v.number(), removed: v.number() });

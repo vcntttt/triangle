@@ -1,7 +1,9 @@
 import { v } from 'convex/values';
+import { countChangedLines } from '../lib/text-diff';
+import { internal } from './_generated/api';
 import type { Doc, Id } from './_generated/dataModel';
-import { query, type MutationCtx, type QueryCtx } from './_generated/server';
-import { agentSource } from './agentSource';
+import { internalMutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { agentSource, lineChanges } from './agentSource';
 import { authorOf, type AuthoredCtx } from './authorship';
 
 // The text of a document or the description of an issue; both keep the same kind of history.
@@ -70,8 +72,13 @@ export async function recordVersion(
       author.actorId === 'me' &&
       now - latest.createdAt < AUTOSAVE_WINDOW
    ) {
+      const [, base] = await versionsOf(ctx, text).order('desc').take(2);
+      const baseBody = base ? ((await ctx.db.get(base.bodyId))?.body ?? '') : '';
       await ctx.db.patch(latest.bodyId, { body: next.body });
-      await ctx.db.patch(latest._id, { title: next.title });
+      await ctx.db.patch(latest._id, {
+         title: next.title,
+         changes: countChangedLines(baseBody, next.body),
+      });
       return null;
    }
 
@@ -84,9 +91,17 @@ export async function recordVersion(
          body: previous.body,
          actorId: UNKNOWN_AUTHOR,
          createdAt: previous.writtenAt,
+         changes: countChangedLines('', previous.body),
       });
    }
-   return insertVersion(ctx, { ...text, ...author, ...next, number: number + 1, createdAt: now });
+   return insertVersion(ctx, {
+      ...text,
+      ...author,
+      ...next,
+      number: number + 1,
+      createdAt: now,
+      changes: countChangedLines(previous?.body ?? '', next.body),
+   });
 }
 
 export async function removeVersions(ctx: MutationCtx, text: VersionedText) {
@@ -102,11 +117,12 @@ export const versionSummary = v.object({
    actorId: v.string(),
    source: v.union(agentSource, v.null()),
    createdAt: v.number(),
+   changes: v.union(lineChanges, v.null()),
 });
 
 export function summarizeVersion(version: Doc<'textVersions'>) {
-   const { number, title, actorId, source, createdAt } = version;
-   return { number, title, actorId, source: source ?? null, createdAt };
+   const { number, title, actorId, source, createdAt, changes } = version;
+   return { number, title, actorId, source: source ?? null, createdAt, changes: changes ?? null };
 }
 
 // `target` is a document id, an issue id or an issue identifier.
@@ -157,5 +173,38 @@ export const get = query({
          body: body?.body ?? '',
          previous: previous ? { title: previous.title, body: previousBody?.body ?? '' } : null,
       };
+   },
+});
+
+// Counts the changes of the versions written before they were counted. Run once, after deploying.
+export const backfillChanges = internalMutation({
+   args: { cursor: v.optional(v.union(v.string(), v.null())) },
+   returns: v.null(),
+   handler: async (ctx, { cursor }): Promise<null> => {
+      const { page, isDone, continueCursor } = await ctx.db
+         .query('textVersions')
+         .paginate({ cursor: cursor ?? null, numItems: 5 });
+      for (const version of page) {
+         if (version.changes) continue;
+         const text = version.documentId
+            ? { documentId: version.documentId }
+            : version.issueId && { issueId: version.issueId };
+         if (!text) continue;
+         const previous = await versionsOf(ctx, text, version.number - 1)
+            .order('desc')
+            .first();
+         const [body, before] = await Promise.all([
+            ctx.db.get(version.bodyId),
+            previous ? ctx.db.get(previous.bodyId) : null,
+         ]);
+         const changes = countChangedLines(before?.body ?? '', body?.body ?? '');
+         await ctx.db.patch(version._id, { changes });
+      }
+      if (!isDone) {
+         await ctx.scheduler.runAfter(0, internal.textVersions.backfillChanges, {
+            cursor: continueCursor,
+         });
+      }
+      return null;
    },
 });

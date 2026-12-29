@@ -1,6 +1,6 @@
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
-import { agentSource } from './agentSource';
+import { agentSource, lineChanges } from './agentSource';
 
 // Shared by the schema and the experiment functions so both read the same lifecycle.
 export const experimentStatus = v.union(
@@ -392,6 +392,7 @@ export default defineSchema({
       actorId: v.string(),
       source: v.optional(agentSource),
       createdAt: v.number(),
+      changes: v.optional(lineChanges),
    })
       .index('by_document_number', ['documentId', 'number'])
       .index('by_issue_number', ['issueId', 'number']),

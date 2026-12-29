@@ -1,4 +1,4 @@
-import { diffWordsWithSpace, structuredPatch } from 'diff';
+import { diffLines, diffWordsWithSpace, structuredPatch } from 'diff';
 
 export interface DiffPart {
    text: string;
@@ -79,4 +79,19 @@ export function diffTexts(before: string, after: string): DiffLine[][] | null {
       flush();
       return lines;
    });
+}
+
+// Lines added and removed, or undefined when the texts are too different to be worth comparing.
+// The limit is a number of edits because time stands still inside a Convex mutation.
+export function countChangedLines(before: string, after: string) {
+   const lines = (text: string) => (text ? text.replace(/\n*$/, '\n') : '');
+   if (!before || !after) {
+      const count = (text: string) => (text ? lines(text).split('\n').length - 1 : 0);
+      return { added: count(after), removed: count(before) };
+   }
+   const changes = diffLines(lines(before), lines(after), { maxEditLength: 2000 });
+   if (!changes) return undefined;
+   const total = (side: 'added' | 'removed') =>
+      changes.reduce((sum, change) => sum + (change[side] ? change.count : 0), 0);
+   return { added: total('added'), removed: total('removed') };
 }
