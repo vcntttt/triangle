@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addBlocker, create, removeBlocker, search, setStatus } from '../convex/issues';
+import { addBlocker, create, removeBlocker, search, setStatus, update } from '../convex/issues';
 import { agentView, createUpdate, workspaceSnapshot } from '../convex/projects';
 import {
    buildIssueListContent,
@@ -468,3 +468,28 @@ function withHealth(
       healthIsStale: effective.isStale,
    };
 }
+
+test('unknown project or area references fail instead of clearing the issue', async () => {
+   const { ctx, tables, blockedId } = buildFixture();
+   const before = structuredClone(tables.issues!.find((issue) => issue._id === blockedId)!);
+   const save = (input: Record<string, unknown>) =>
+      (update as any)._handler(ctx, { issueId: 'PON-2', ...input });
+
+   await assert.rejects(() => save({ projectId: 'ponderap' }), /Project not found: ponderap/);
+   await assert.rejects(() => save({ projectName: 'Ponderap' }), /Project not found: Ponderap/);
+   await assert.rejects(() => save({ areaId: 'Área inexistente' }), /Area not found/);
+   await assert.rejects(
+      () =>
+         (create as any)._handler(ctx, {
+            title: 'Con proyecto mal escrito',
+            status: 'to-do',
+            priority: 'medium',
+            projectId: 'ponderap',
+         }),
+      /Project not found: ponderap/
+   );
+   assert.deepEqual(
+      tables.issues!.find((issue) => issue._id === blockedId),
+      before
+   );
+});

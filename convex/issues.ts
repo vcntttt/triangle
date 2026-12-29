@@ -119,6 +119,14 @@ async function findLabelsByIds(ctx: QueryCtx | MutationCtx, ids: string[]) {
    return labels.filter((label) => label !== null);
 }
 
+// A mistyped reference must fail: resolving it to null would silently unlink the issue.
+async function requireProject(ctx: QueryCtx | MutationCtx, ref: string | null | undefined) {
+   if (!ref?.trim()) return null;
+   const project = await resolveProject(ctx, ref);
+   if (!project) throw new Error(`Project not found: ${ref}.`);
+   return project;
+}
+
 // Accepts an area ID or a case-insensitive area name within the target project.
 async function resolveProjectArea(
    ctx: QueryCtx | MutationCtx,
@@ -130,7 +138,7 @@ async function resolveProjectArea(
    const normalized = ctx.db.normalizeId('projectAreas', trimmed);
    if (normalized) {
       const area = await ctx.db.get(normalized);
-      if (!area) return null;
+      if (!area) throw new Error(`Area not found: ${ref}.`);
       if (area.projectId !== projectId) {
          throw new Error('Area does not belong to the selected project.');
       }
@@ -141,7 +149,9 @@ async function resolveProjectArea(
       .query('projectAreas')
       .withIndex('by_project', (q) => q.eq('projectId', projectId))
       .collect();
-   return areas.find((area) => area.name.toLowerCase() === lower) ?? null;
+   const match = areas.find((area) => area.name.toLowerCase() === lower);
+   if (!match) throw new Error(`Area not found: ${ref}.`);
+   return match;
 }
 
 interface ListIssuesOptions {
@@ -1109,9 +1119,7 @@ export const search = query({
       const projectRef = input.projectId ?? input.project;
       let resolvedProjectId: Id<'projects'> | undefined;
       if (projectRef) {
-         const matched = await resolveProject(ctx, projectRef);
-         if (!matched) return [];
-         resolvedProjectId = matched._id;
+         resolvedProjectId = (await requireProject(ctx, projectRef))?._id;
       }
 
       const needle = input.query?.trim().toLowerCase();
@@ -1347,7 +1355,7 @@ type CreateIssueInput = {
 
 // Shared by issue creation and experiment promotion so both record activity and defaults the same way.
 export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInput) {
-   const project = await resolveProject(ctx, input.projectId ?? input.projectName);
+   const project = await requireProject(ctx, input.projectId ?? input.projectName);
    const area = await resolveProjectArea(ctx, input.areaId, project?._id);
    const parentIssue = input.parentIssueId ? await resolveIssueDoc(ctx, input.parentIssueId) : null;
    if (input.parentIssueId && !parentIssue) {
@@ -1451,7 +1459,7 @@ export const createWithSubissues = mutation({
          throw new Error('Subissues cannot have subissues.');
       }
       const [project, matchedLabels] = await Promise.all([
-         resolveProject(ctx, input.projectId),
+         requireProject(ctx, input.projectId),
          findLabelsByIds(ctx, input.labelIds ?? []),
       ]);
       const [area, numbers] = await Promise.all([
@@ -1564,9 +1572,9 @@ export const update = mutation({
       const id = issue._id;
       const project =
          input.projectId !== undefined
-            ? await resolveProject(ctx, input.projectId)
+            ? await requireProject(ctx, input.projectId)
             : input.projectName !== undefined
-              ? await resolveProject(ctx, input.projectName)
+              ? await requireProject(ctx, input.projectName)
               : undefined;
       const labels =
          input.labelIds !== undefined
