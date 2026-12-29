@@ -444,12 +444,28 @@ test('search by project slug, query, and readyOnly + external consumer compatibi
    );
    const wsText = formatWorkspaceText({ ...ws, projects: hydratedProjects });
    assert.match(wsText, /ponderapp \(PON, PonderApp\)/);
+   assert.match(wsText, /labels: mobile/);
+   assert.match(wsText, /areas:App móvil/);
+   // Editing labels, areas, and updates needs their IDs, and no other read returns them.
+   assert.deepEqual(ws.labels, [{ id: 'l1', name: 'mobile' }]);
+   assert.deepEqual(ponder(ws).areas, [{ id: 'a1', name: 'App móvil' }]);
+   assert.equal(ponder(ws).latestUpdate.id, 'u1');
+
+   const byName = await (search as any)._handler(ctx, { labelIds: ['Mobile'] });
+   assert.deepEqual(byName, await (search as any)._handler(ctx, { labelIds: ['l1'] }));
+   assert.ok(byName.length > 0);
+   await assert.rejects(
+      () => (search as any)._handler(ctx, { labelIds: ['mobil'] }),
+      /Label not found: mobil/
+   );
    const listProjectsJson = toCompactListProjectsJson(hydratedProjects);
    const ponderapp = listProjectsJson.projects.find((project) => project.id === 'p1');
    assert.ok(ponderapp);
    assert.equal(ponderapp.attention, 'en-foco');
    assert.ok(ponderapp.latestUpdate);
 });
+
+const ponder = (ws: any) => ws.projects.find((project: any) => project.id === 'p1');
 
 function withHealth(
    project: any,

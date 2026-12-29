@@ -262,7 +262,7 @@ export function createTriangleMcpServer(
       'triangle_workspace',
       {
          description:
-            'Return statuses, priorities, attentions, labels, areas, and projects with effective health in one compact read.',
+            'Return statuses, priorities, attentions, labels, areas, and projects with effective health in one compact read. format:"json" adds label, area, and update IDs.',
          inputSchema: {
             format: formatSchema,
          },

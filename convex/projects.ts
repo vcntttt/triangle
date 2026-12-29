@@ -803,12 +803,15 @@ export const workspaceSnapshot = query({
       const latestUpdates = await Promise.all(
          projects.map((project) => getLatestProjectUpdate(ctx, project._id))
       );
-      const areasByProject = new Map<Id<'projects'>, string[]>();
+      const areasByProject = new Map<
+         Id<'projects'>,
+         Array<{ id: Id<'projectAreas'>; name: string }>
+      >();
       for (const area of allAreas.toSorted(
          (left, right) => left.position - right.position || left.name.localeCompare(right.name)
       )) {
          const list = areasByProject.get(area.projectId) ?? [];
-         list.push(area.name);
+         list.push({ id: area._id, name: area.name });
          areasByProject.set(area.projectId, list);
       }
 
@@ -820,7 +823,9 @@ export const workspaceSnapshot = query({
             id,
             updateCadenceDays: updateCadenceDays ?? null,
          })),
-         labels: labels.map((label) => label.name).toSorted((a, b) => a.localeCompare(b)),
+         labels: labels
+            .map((label) => ({ id: label._id, name: label.name }))
+            .toSorted((a, b) => a.name.localeCompare(b.name)),
          projects: projects.map((project, index) => {
             const latestUpdate = latestUpdates[index] ?? null;
             return {
@@ -841,6 +846,7 @@ export const workspaceSnapshot = query({
                areas: areasByProject.get(project._id) ?? [],
                latestUpdate: latestUpdate
                   ? {
+                       id: latestUpdate._id,
                        health: toProjectHealth(latestUpdate.health),
                        body: latestUpdate.body,
                        createdAt: nowIso(latestUpdate.createdAt),
