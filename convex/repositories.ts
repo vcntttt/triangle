@@ -23,13 +23,14 @@ import {
    removeProjectRepository,
    saveDocumentContent,
 } from './documentRecords';
+import { resolveProject } from './projects';
 
 const DOWNLOADS_AT_ONCE = 8;
 
 async function loadProjectId(ctx: MutationCtx, projectId: string) {
-   const id = ctx.db.normalizeId('projects', projectId);
-   if (!id || !(await ctx.db.get(id))) throw new Error('Project not found.');
-   return id;
+   const project = await resolveProject(ctx, projectId);
+   if (!project) throw new Error('Project not found.');
+   return project._id;
 }
 
 export const forProject = query({

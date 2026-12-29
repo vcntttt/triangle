@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { list as listDocuments } from '../convex/documents';
-import { executionPath, globalSearch, page as issuesPage, search } from '../convex/issues';
+import { executionPath, globalSearch, page as issuesPage } from '../convex/issues';
 import { updatesPage } from '../convex/projects';
 import { createExecutionPath } from '../mcp/execution-path';
 
@@ -252,38 +252,6 @@ function buildInstrumentedDb(scale = 10) {
                            rows = rows.filter((row) => row[field] === value);
                            return builder;
                         },
-                        gt(field: string, value: number) {
-                           rows = rows.filter((row) => row[field] > value);
-                           return builder;
-                        },
-                        gte(field: string, value: number) {
-                           rows = rows.filter((row) => row[field] >= value);
-                           return builder;
-                        },
-                        lt(field: string, value: number) {
-                           rows = rows.filter((row) => row[field] < value);
-                           return builder;
-                        },
-                        lte(field: string, value: number) {
-                           rows = rows.filter((row) => row[field] <= value);
-                           return builder;
-                        },
-                     };
-                     range(builder);
-                  }
-                  return q;
-               },
-               withSearchIndex(_name: string, range?: (builder: any) => any) {
-                  if (range) {
-                     const builder: any = {
-                        search(field: string, text: string) {
-                           const terms = text.toLowerCase().split(/\s+/).filter(Boolean);
-                           rows = rows.filter((row) => {
-                              const hay = String(row[field] ?? '').toLowerCase();
-                              return terms.every((term) => hay.includes(term));
-                           });
-                           return builder;
-                        },
                      };
                      range(builder);
                   }
@@ -348,8 +316,11 @@ test('executionPath traverses only the prerequisite graph (<25 docs at 10x scale
    assert.equal(objContext?.humanAction, 'Validar en dispositivo antes de publicar');
    assert.equal(objContext?.comments?.length, 1);
    assert.equal(objContext?.artifacts?.length, 1);
+   // Ready prerequisites also carry their description so agents can start work in 1 call.
+   const readyContext = indexedPath.issues.find((i: any) => i.identifier === 'PON-9997');
+   assert.ok(readyContext?.description, 'Ready prerequisite PON-9997 should include description');
 
-   // 10x scale: indexed reads <25 docs vs >3800 docs (>150x reduction in docs, >400x in bytes!)
+   // 10x scale: indexed reads <25 docs vs >3800 docs (>150x reduction in docs, >200x in bytes)
    assert.ok(indexedStats.docs < 25, `Expected <25 docs read, got ${indexedStats.docs}`);
    assert.ok(
       legacyStats.bytes / indexedStats.bytes > 200,
@@ -357,43 +328,29 @@ test('executionPath traverses only the prerequisite graph (<25 docs at 10x scale
    );
 });
 
-test('indexed search reads only matching status or updatedAfter slices at 10x scale', async () => {
-   const { createCtx, now } = buildInstrumentedDb(10);
+test('globalSearch preserves partial identifier and mid-word substring matches', async () => {
+   const { createCtx } = buildInstrumentedDb(1);
 
-   // Status slice: 50 in-progress issues out of 1,820 PonderApp issues
-   const statusRun = createCtx();
-   const inProgress = await (search as any)._handler(statusRun.ctx, {
-      projectId: 'p_pon',
-      statuses: ['in-progress'],
-   });
-   assert.equal(inProgress.length, 50);
+   const partialId = await (globalSearch as any)._handler(createCtx().ctx, { query: 'PON-999' });
    assert.ok(
-      statusRun.stats().docs < 150,
-      `Expected <150 docs for in-progress slice at 10x, got ${statusRun.stats().docs}`
+      partialId.issues.some((issue: any) => issue.identifier === 'PON-9999'),
+      'Partial identifier "PON-999" must match PON-9999'
+   );
+   assert.ok(
+      partialId.issues.some((issue: any) => issue.identifier === 'PON-9998'),
+      'Partial identifier "PON-999" must match PON-9998'
    );
 
-   // Incremental updatedAfter slice: 1 changed issue out of 1,820 PonderApp issues
-   const deltaRun = createCtx();
-   const changed = await (search as any)._handler(deltaRun.ctx, {
-      projectId: 'p_pon',
-      updatedAfter: new Date(now + 1000).toISOString(),
-   });
-   assert.equal(changed.length, 1);
-   assert.equal(changed[0].identifier, 'PON-9999');
-   assert.deepEqual(changed[0].blockedBy, ['PON-9998']);
+   const numericOnly = await (globalSearch as any)._handler(createCtx().ctx, { query: '9999' });
    assert.ok(
-      deltaRun.stats().docs < 15,
-      `Expected <15 docs for 1-issue delta at 10x, got ${deltaRun.stats().docs}`
+      numericOnly.issues.some((issue: any) => issue.identifier === 'PON-9999'),
+      'Numeric substring "9999" must match PON-9999'
    );
 
-   // globalSearch uses search_title + by_identifier instead of scanning all 2,400 issues
-   const gRun = createCtx();
-   const found = await (globalSearch as any)._handler(gRun.ctx, { query: 'búsqueda única' });
-   assert.equal(found.issues.length, 1);
-   assert.equal(found.issues[0].identifier, 'PON-9999');
+   const midWord = await (globalSearch as any)._handler(createCtx().ctx, { query: 'squeda' });
    assert.ok(
-      gRun.stats().docs < 20,
-      `Expected <20 docs for globalSearch, got ${gRun.stats().docs}`
+      midWord.issues.some((issue: any) => issue.identifier === 'PON-9999'),
+      'Mid-word substring "squeda" must match "búsqueda única"'
    );
 });
 

@@ -256,6 +256,45 @@ export function formatIssueListText(issues: CompactIssueRow[], includeProject = 
    return lines.join('\n');
 }
 
+// Excludes closed rows by default only on unfiltered browses; text search (`query`), explicit
+// `statuses`, or date windows include closed issues so duplicate checks never miss them.
+export function shouldDefaultExcludeClosed(input: {
+   excludeClosed?: boolean;
+   query?: string;
+   statuses?: string[];
+   updatedAfter?: string;
+   updatedBefore?: string;
+}): boolean {
+   return (
+      input.excludeClosed ??
+      (input.query === undefined &&
+         input.statuses === undefined &&
+         input.updatedAfter === undefined &&
+         input.updatedBefore === undefined)
+   );
+}
+
+// Keeps content[0] a pure JSON array for scripts (e.g. morning-brief.py) while surfacing
+// any omitted closed count visibly in content[1] (or as the last line in text mode).
+export function buildIssueListContent(
+   rows: CompactIssueRow[],
+   options: { format?: 'text' | 'json'; includeProject: boolean; omittedClosed: number }
+): Array<{ type: 'text'; text: string }> {
+   const note =
+      options.omittedClosed > 0
+         ? `omitidas: ${options.omittedClosed} cerradas (excludeClosed:false)`
+         : null;
+   if (options.format === 'text') {
+      const body = formatIssueListText(rows, options.includeProject);
+      return [{ type: 'text', text: note ? `${body}\n${note}` : body }];
+   }
+   const blocks: Array<{ type: 'text'; text: string }> = [
+      { type: 'text', text: JSON.stringify(toSparseIssueJson(rows)) },
+   ];
+   if (note) blocks.push({ type: 'text', text: note });
+   return blocks;
+}
+
 // Sparse JSON preserving every key read by morning-brief.py (identifier, title, status, priority, blockedBy)
 // and dropping opaque Convex IDs, null fields, and empty arrays.
 export function toSparseIssueJson(issues: CompactIssueRow[]) {

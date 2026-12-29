@@ -6,7 +6,7 @@ Use the connected `triangle` MCP server. It controls the same personal Triangle 
 
 Report outcomes with `triangle_report`: it takes `TRI-12` or a project name and needs no lookup. When an issue needs Vicente, leave it in `technical-review` with `humanAction`; `ready-for-human` is retired.
 
-Before any other mutation, call `triangle_workspace` or the relevant list/get tool to obtain current internal IDs and valid option values. Human-readable identifiers are for reading; mutations use record IDs returned by the tools.
+Issue, project, area, and document tools accept human-readable identifiers (`TRI-12`), project slugs/keys/names (`triangle`, `TRI`), and area names directly—no prior `triangle_workspace` or `triangle_get_issue` lookup is needed just to resolve IDs. Call `triangle_workspace` only when you need to discover unknown projects, custom statuses, or label names.
 
 ## Capabilities
 

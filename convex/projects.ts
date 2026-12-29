@@ -535,36 +535,28 @@ async function getProjectById(ctx: QueryCtx | MutationCtx, projectId: Id<'projec
    return serializeProject(ctx, project, await getLatestProjectUpdate(ctx, projectId));
 }
 
-async function findProjectBySlugOrId(ctx: QueryCtx, slugOrId: string) {
-   const trimmed = slugOrId.trim();
-   const lower = trimmed.toLowerCase();
-   const bySlug = await ctx.db
-      .query('projects')
-      .withIndex('by_slug', (q) => q.eq('slug', lower))
-      .unique();
-
-   if (bySlug) {
-      return bySlug;
-   }
-
-   const byKey = await ctx.db
-      .query('projects')
-      .withIndex('by_key', (q) => q.eq('key', trimmed.toUpperCase()))
-      .unique();
-   if (byKey) {
-      return byKey;
-   }
-
-   const normalized = ctx.db.normalizeId ? ctx.db.normalizeId('projects', trimmed) : null;
+// Resolves a project by internal Convex ID, slug, key, or case-insensitive name.
+export async function resolveProject(ctx: QueryCtx | MutationCtx, ref: string | null | undefined) {
+   if (!ref?.trim()) return null;
+   const trimmed = ref.trim();
+   const normalized = ctx.db.normalizeId('projects', trimmed);
    if (normalized) {
       const byId = await ctx.db.get(normalized);
       if (byId) return byId;
    }
 
-   if (!ctx.db.normalizeId) {
-      const byId = await ctx.db.get(trimmed as Id<'projects'>);
-      if (byId) return byId;
-   }
+   const lower = trimmed.toLowerCase();
+   const bySlug = await ctx.db
+      .query('projects')
+      .withIndex('by_slug', (q) => q.eq('slug', lower))
+      .unique();
+   if (bySlug) return bySlug;
+
+   const byKey = await ctx.db
+      .query('projects')
+      .withIndex('by_key', (q) => q.eq('key', trimmed.toUpperCase()))
+      .unique();
+   if (byKey) return byKey;
 
    const all = await ctx.db.query('projects').collect();
    return all.find((project) => project.name.toLowerCase() === lower) ?? null;
@@ -871,7 +863,7 @@ export const agentView = query({
    handler: async (ctx, { projectSlug, includeBacklog = false, includeClosed = false }) => {
       const [attentionOptions, project] = await Promise.all([
          listOptions(ctx, 'projectAttentions'),
-         findProjectBySlugOrId(ctx, projectSlug),
+         resolveProject(ctx, projectSlug),
       ]);
       if (!project) return null;
 
@@ -963,7 +955,7 @@ export const bySlug = query({
          listOptions(ctx, 'projectStatuses'),
          listOptions(ctx, 'projectPriorities'),
          listOptions(ctx, 'projectAttentions'),
-         findProjectBySlugOrId(ctx, projectSlug),
+         resolveProject(ctx, projectSlug),
       ]);
       const latestUpdate = project ? await getLatestProjectUpdate(ctx, project._id) : null;
 
@@ -987,7 +979,7 @@ export const detail = query({
             listOptions(ctx, 'projectPriorities'),
             listOptions(ctx, 'projectAttentions'),
             listIssueStatusOptions(ctx),
-            findProjectBySlugOrId(ctx, projectSlug),
+            resolveProject(ctx, projectSlug),
          ]);
       const [latestUpdate, areas, issues] = project
          ? await Promise.all([
@@ -1014,7 +1006,8 @@ export const detail = query({
 export const areas = query({
    args: { projectId: v.string() },
    handler: async (ctx, { projectId }) => {
-      return listProjectAreas(ctx, projectId as Id<'projects'>);
+      const project = await resolveProject(ctx, projectId);
+      return project ? listProjectAreas(ctx, project._id) : [];
    },
 });
 
@@ -1170,9 +1163,9 @@ export const update = mutation({
       attention: v.optional(v.string()),
    },
    handler: async (ctx, { projectId, ...input }) => {
-      const id = projectId as Id<'projects'>;
-      const project = await ctx.db.get(id);
+      const project = await resolveProject(ctx, projectId);
       if (!project) return null;
+      const id = project._id;
 
       await ctx.db.patch(id, {
          ...(input.status !== undefined ? { status: input.status } : {}),
@@ -1199,9 +1192,9 @@ export const updateDetails = mutation({
       iconValue: v.optional(v.string()),
    },
    handler: async (ctx, { projectId, ...input }) => {
-      const id = projectId as Id<'projects'>;
-      const project = await ctx.db.get(id);
+      const project = await resolveProject(ctx, projectId);
       if (!project) return null;
+      const id = project._id;
 
       const sourceAndUrl = resolveProjectSourceAndUrl(input.source, input.externalUrl, project);
 
@@ -1253,9 +1246,9 @@ export const updateFields = mutation({
       targetDate: v.optional(v.union(v.string(), v.null())),
    },
    handler: async (ctx, { projectId, ...input }) => {
-      const id = projectId as Id<'projects'>;
-      const project = await ctx.db.get(id);
+      const project = await resolveProject(ctx, projectId);
       if (!project) return null;
+      const id = project._id;
 
       const sourceAndUrl = resolveProjectSourceAndUrl(input.source, input.externalUrl, project);
 
@@ -1307,11 +1300,11 @@ export const createUpdate = mutation({
       ),
    },
    handler: async (ctx, input) => {
-      const projectId = input.projectId as Id<'projects'>;
-      const project = await ctx.db.get(projectId);
+      const project = await resolveProject(ctx, input.projectId);
       if (!project) {
          throw new Error('Project does not exist.');
       }
+      const projectId = project._id;
 
       const areaMentions = await Promise.all(
          (input.areaMentions ?? []).map(async (mention) => {
@@ -1423,11 +1416,11 @@ export const updateProjectUpdate = mutation({
 export const createArea = mutation({
    args: { projectId: v.string(), name: v.string(), color: v.string() },
    handler: async (ctx, input) => {
-      const projectId = input.projectId as Id<'projects'>;
-      const project = await ctx.db.get(projectId);
+      const project = await resolveProject(ctx, input.projectId);
       if (!project) {
          throw new Error('Project does not exist.');
       }
+      const projectId = project._id;
 
       const name = input.name.trim();
       if (!name) {
@@ -1507,11 +1500,11 @@ export const deleteArea = mutation({
 export const reorderAreas = mutation({
    args: { projectId: v.string(), areaIds: v.array(v.string()) },
    handler: async (ctx, { projectId, areaIds }) => {
-      const id = projectId as Id<'projects'>;
-      const project = await ctx.db.get(id);
+      const project = await resolveProject(ctx, projectId);
       if (!project) {
          throw new Error('Project not found.');
       }
+      const id = project._id;
 
       const now = Date.now();
       await Promise.all(
@@ -1713,11 +1706,11 @@ export const deleteProject = mutation({
       mode: v.union(v.literal('unlink'), v.literal('withIssues')),
    },
    handler: async (ctx, { projectId, mode }) => {
-      const id = projectId as Id<'projects'>;
-      const project = await ctx.db.get(id);
+      const project = await resolveProject(ctx, projectId);
       if (!project) {
          throw new Error('Project not found.');
       }
+      const id = project._id;
 
       const [issues, updates, areas] = await Promise.all([
          ctx.db

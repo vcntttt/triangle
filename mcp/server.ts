@@ -6,18 +6,19 @@ import { z } from 'zod';
 import { api } from '../convex/_generated/api';
 import type { Id } from '../convex/_generated/dataModel';
 import { normalizeInlineToken } from '../lib/issue-inline-tokens';
+import { isResolvedIssueStatus } from '../lib/issue-status';
 import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
 import {
+   buildIssueListContent,
    formatDocumentListText,
    formatExecutionPathText,
    formatIssueDetailText,
-   formatIssueListText,
    formatOneLineIssueConfirmation,
    formatProjectViewText,
    formatWorkspaceText,
    sanitizeInline,
+   shouldDefaultExcludeClosed,
    toCompactListProjectsJson,
-   toSparseIssueJson,
 } from './compact-format';
 
 // Compact on purpose: agents pay for every character, and none of them needs the indentation.
@@ -230,7 +231,7 @@ export function createTriangleMcpServer(
       { name: 'triangle', version: '0.3.0' },
       {
          instructions:
-            'Finish work with triangle_report: one call records the outcome of an issue or project and what still waits for the human. When examining or working on one or more issues, call triangle_get_execution_path first with those issues as objectiveIdentifiers. It returns prerequisites, ready work, blockers, parallel stages, and each objective description, comments, artifacts, documents, and «Te toca», so you do not need a follow-up triangle_get_issue on the same objective. Issue write tools accept human-readable identifiers (e.g. PON-159) directly.',
+            'Finish work with triangle_report: one call records the outcome of an issue or project and what still waits for the human. When examining or working on one or more issues, call triangle_get_execution_path first with those issues as objectiveIdentifiers. It returns prerequisites, ready work, blockers, parallel stages, and full context (description, comments, artifacts, documents, «Te toca») for every objective and ready prerequisite, so you do not need a follow-up triangle_get_issue. Issue, project, area, and document tools accept human-readable identifiers (PON-159), project slugs/keys/names (ponderapp, PON), and area names directly—no lookup call needed first.',
       }
    );
 
@@ -330,11 +331,17 @@ export function createTriangleMcpServer(
       {
          title: 'List Triangle issues',
          description:
-            'Search issues with combinable project (slug/key/id), text query, label, status, readyOnly, age, and activity filters. Excludes closed issues by default unless statuses, updatedAfter/Before, or excludeClosed:false is passed. Returns compact rows without descriptions; blockedBy lists only open blockers.',
+            'Search issues with combinable project (slug/key/id), text query, label, status, readyOnly, age, and activity filters. Excludes closed issues by default (reporting how many were omitted) unless query, statuses, updatedAfter/Before, or excludeClosed:false is passed. Returns compact rows without descriptions; blockedBy lists only open blockers.',
          inputSchema: {
-            projectId: z.string().optional(),
-            project: z.string().optional().describe('Project slug, key, name, or ID.'),
-            query: z.string().optional().describe('Filter by identifier or title substring.'),
+            projectId: z.string().optional().describe('Project slug, key, name, or ID.'),
+            project: z
+               .string()
+               .optional()
+               .describe('Alias for projectId (slug, key, name, or ID).'),
+            query: z
+               .string()
+               .optional()
+               .describe('Filter by identifier or title substring (includes closed).'),
             labelIds: z.array(z.string()).optional(),
             statuses: z.array(z.string()).optional(),
             excludeClosed: z.boolean().optional(),
@@ -359,19 +366,41 @@ export function createTriangleMcpServer(
          },
          annotations: { readOnlyHint: true },
       },
-      ({ format, ...input }) =>
-         run(async () => {
-            const excludeClosed =
-               input.excludeClosed ??
-               (input.statuses === undefined &&
-                  input.updatedAfter === undefined &&
-                  input.updatedBefore === undefined);
-            const rows = await convex.query(api.issues.search, { ...input, excludeClosed });
-            if (format === 'text') {
-               return formatIssueListText(rows, !(input.projectId || input.project));
+      async ({ format, ...input }) => {
+         try {
+            const excludeClosed = shouldDefaultExcludeClosed(input);
+            const includeProject = !(input.projectId || input.project);
+            // When excluding closed implicitly (not readyOnly), fetch all matches once so we can
+            // report the exact omitted closed count alongside the open rows.
+            if (excludeClosed && !input.readyOnly) {
+               const allRows = await convex.query(api.issues.search, {
+                  ...input,
+                  excludeClosed: false,
+                  limit: undefined,
+               });
+               const openRows = allRows.filter((row) => !isResolvedIssueStatus(row.status));
+               const omittedClosed = allRows.length - openRows.length;
+               const visible = input.limit ? openRows.slice(0, input.limit) : openRows;
+               return {
+                  content: buildIssueListContent(visible, {
+                     format,
+                     includeProject,
+                     omittedClosed,
+                  }),
+               };
             }
-            return toSparseIssueJson(rows);
-         })
+            const rows = await convex.query(api.issues.search, { ...input, excludeClosed });
+            return {
+               content: buildIssueListContent(rows, {
+                  format,
+                  includeProject,
+                  omittedClosed: 0,
+               }),
+            };
+         } catch (error) {
+            return toolError(error);
+         }
+      }
    );
 
    server.registerTool(
