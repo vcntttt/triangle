@@ -161,63 +161,66 @@ export function DocumentView({
                <h1 className="text-2xl font-semibold tracking-tight text-balance break-words">
                   {document.title}
                </h1>
-               <div className="mt-2 mb-8 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  {document.source === 'triangle' ? (
-                     <ProjectSelector
-                        project={projects.find(({ id }) => id === document.project?.id)}
-                        onChange={(project) =>
-                           void run(
-                              updateDocument({
-                                 documentId: document.id,
-                                 projectId: project?.id ?? null,
-                              })
-                           )
-                        }
-                        showShortcut={false}
-                        variant="ghost"
-                        size="sm"
-                        triggerClassName="-ml-2 h-7 px-2 text-xs"
-                     />
-                  ) : (
-                     <span className="break-all">{document.path}</span>
-                  )}
-                  {document.issues.map((issue) => (
-                     <span key={issue.id} className="group inline-flex items-center gap-0.5">
-                        <Link
-                           to="/issues/$issueIdentifier"
-                           params={{ issueIdentifier: issue.identifier }}
-                           title={issue.title}
-                           className="hover:text-foreground hover:underline"
-                        >
-                           {issue.identifier}
-                        </Link>
-                        <button
-                           type="button"
-                           aria-label={`Unlink ${issue.identifier}`}
-                           title="Unlink"
-                           onClick={() =>
-                              void run(
-                                 setDocumentIssueLink({
-                                    documentId: document.id,
-                                    issue: issue.id,
-                                    linked: false,
-                                 })
-                              )
-                           }
-                           className="inline-flex size-5 items-center justify-center rounded-sm hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                           <X className="size-3" />
-                        </button>
-                     </span>
-                  ))}
+               <div className="mt-2 mb-8 flex flex-wrap items-center justify-between gap-x-6 gap-y-1 text-[13px] text-muted-foreground">
                   {origin ? (
-                     <span className="flex w-full min-w-0 items-center gap-1.5 text-[13px]">
+                     <span className="flex min-w-0 items-center gap-1.5">
                         <AuthorSignature {...origin} className="text-foreground" />
                         <span className="shrink-0">
                            wrote this <RelativeTime value={origin.createdAt} />
                         </span>
                      </span>
                   ) : null}
+                  {document.source === 'repository' ? (
+                     <span className="break-all">{document.path}</span>
+                  ) : null}
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                     {document.source === 'triangle' ? (
+                        <ProjectSelector
+                           project={projects.find(({ id }) => id === document.project?.id)}
+                           onChange={(project) =>
+                              void run(
+                                 updateDocument({
+                                    documentId: document.id,
+                                    projectId: project?.id ?? null,
+                                 })
+                              )
+                           }
+                           showShortcut={false}
+                           variant="ghost"
+                           size="sm"
+                           triggerClassName="-ml-2 h-7 px-2 text-[13px]"
+                        />
+                     ) : null}
+                     {document.issues.map((issue) => (
+                        <span key={issue.id} className="group inline-flex items-center gap-0.5">
+                           <Link
+                              to="/issues/$issueIdentifier"
+                              params={{ issueIdentifier: issue.identifier }}
+                              title={issue.title}
+                              className="hover:text-foreground hover:underline"
+                           >
+                              {issue.identifier}
+                           </Link>
+                           <button
+                              type="button"
+                              aria-label={`Unlink ${issue.identifier}`}
+                              title="Unlink"
+                              onClick={() =>
+                                 void run(
+                                    setDocumentIssueLink({
+                                       documentId: document.id,
+                                       issue: issue.id,
+                                       linked: false,
+                                    })
+                                 )
+                              }
+                              className="inline-flex size-5 items-center justify-center rounded-sm hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                           >
+                              <X className="size-3" />
+                           </button>
+                        </span>
+                     ))}
+                  </div>
                </div>
                {body.trim() ? (
                   <MarkdownContent
