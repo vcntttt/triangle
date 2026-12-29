@@ -265,7 +265,7 @@ export function toSparseIssueJson(issues: CompactIssueRow[]) {
          title: issue.title,
          status: issue.status,
          priority: issue.priority,
-         updatedAt: issue.updatedAt,
+         updatedAt: shortDate(issue.updatedAt),
       };
       if (issue.project) row.project = issue.project;
       if (issue.area) row.area = issue.area;
