@@ -24,7 +24,12 @@ import {
    SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
-import type { ExperimentItem } from '@/lib/experiments';
+import {
+   experimentCategoryOptions,
+   type ExperimentCategory,
+   type ExperimentItem,
+} from '@/lib/experiments';
+import { getErrorMessage } from '@/lib/error-message';
 import { useExperimentCommands } from '@/src/data/experiments';
 import { projectOptionsQuery } from '@/src/data/projects';
 
@@ -41,7 +46,7 @@ interface ExperimentDialogProps {
 export function ExperimentDialog({ open, onOpenChange, experiment = null }: ExperimentDialogProps) {
    return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-         <DialogContent className="sm:max-w-lg">
+         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
             <ExperimentForm experiment={experiment} onDone={() => onOpenChange(false)} />
          </DialogContent>
       </Dialog>
@@ -60,6 +65,8 @@ function ExperimentForm({
    const { data: projects = [] } = useQuery(projectOptionsQuery());
    const [title, setTitle] = useState(experiment?.title ?? '');
    const [description, setDescription] = useState(experiment?.description ?? '');
+   const [category, setCategory] = useState<ExperimentCategory>(experiment?.category ?? 'prompt');
+   const [prompt, setPrompt] = useState(experiment?.prompt ?? '');
    const [projectId, setProjectId] = useState(experiment?.projectId ?? noProject);
    const [isSaving, setIsSaving] = useState(false);
    const [error, setError] = useState<string | null>(null);
@@ -72,6 +79,8 @@ function ExperimentForm({
       const input = {
          title,
          description,
+         category,
+         prompt: category === 'prompt' ? prompt : null,
          projectId: projectId === noProject ? null : (projectId as Id<'projects'>),
       };
 
@@ -86,7 +95,7 @@ function ExperimentForm({
          await router.invalidate();
          onDone();
       } catch (caught) {
-         setError(caught instanceof Error ? caught.message : 'Could not save the experiment.');
+         setError(getErrorMessage(caught, 'Could not save the experiment.'));
       } finally {
          setIsSaving(false);
       }
@@ -98,6 +107,11 @@ function ExperimentForm({
       setIsSaving(true);
       setError(null);
       try {
+         await updateExperiment({
+            experimentId: experiment.id,
+            category,
+            prompt: category === 'prompt' ? prompt : null,
+         });
          const promoted = await promoteExperimentToIssue({
             experimentId: experiment.id,
             title,
@@ -110,7 +124,7 @@ function ExperimentForm({
          await router.invalidate();
          onDone();
       } catch (caught) {
-         setError(caught instanceof Error ? caught.message : 'Could not promote the experiment.');
+         setError(getErrorMessage(caught, 'Could not promote the experiment.'));
       } finally {
          setIsSaving(false);
       }
@@ -138,13 +152,47 @@ function ExperimentForm({
          </div>
 
          <div className="flex flex-col gap-2">
-            <Label htmlFor="experiment-description">Description</Label>
+            <Label htmlFor="experiment-category">Category</Label>
+            <Select
+               value={category}
+               onValueChange={(value) => setCategory(value as ExperimentCategory)}
+               disabled={isSaving}
+            >
+               <SelectTrigger id="experiment-category">
+                  <SelectValue />
+               </SelectTrigger>
+               <SelectContent>
+                  {experimentCategoryOptions.map((option) => (
+                     <SelectItem key={option.id} value={option.id}>
+                        {option.label}
+                     </SelectItem>
+                  ))}
+               </SelectContent>
+            </Select>
+         </div>
+
+         {category === 'prompt' ? (
+            <div className="flex flex-col gap-2">
+               <Label htmlFor="experiment-prompt">Prompt</Label>
+               <Textarea
+                  id="experiment-prompt"
+                  value={prompt}
+                  onChange={(event) => setPrompt(event.target.value)}
+                  disabled={isSaving}
+                  rows={10}
+                  className="max-h-80"
+               />
+            </div>
+         ) : null}
+
+         <div className="flex flex-col gap-2">
+            <Label htmlFor="experiment-description">Notes</Label>
             <Textarea
                id="experiment-description"
                value={description}
                onChange={(event) => setDescription(event.target.value)}
                disabled={isSaving}
-               rows={5}
+               rows={3}
             />
          </div>
 

@@ -11,6 +11,8 @@ export const experimentStatus = v.union(
    v.literal('discarded')
 );
 
+export const experimentCategory = v.union(v.literal('prompt'), v.literal('other'));
+
 export default defineSchema({
    projectStatuses: defineTable({
       id: v.string(),
@@ -336,6 +338,10 @@ export default defineSchema({
       title: v.string(),
       description: v.optional(v.string()),
       status: experimentStatus,
+      // Optional for rows written before categories; they read as `other`.
+      category: v.optional(experimentCategory),
+      // The exact text to paste into an agent; description holds the notes around it.
+      prompt: v.optional(v.string()),
       projectId: v.optional(v.id('projects')),
       issueId: v.optional(v.id('issues')),
       createdAt: v.number(),

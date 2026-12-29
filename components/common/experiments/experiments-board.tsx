@@ -1,190 +1,180 @@
 'use client';
 
 import { useState } from 'react';
-import { Link, useNavigate, useRouter } from '@tanstack/react-router';
-import { Check, ExternalLink, Pencil } from 'lucide-react';
-import { toast } from 'sonner';
-import { ExperimentDialog } from '@/components/common/experiments/experiment-dialog';
 import {
-   ContextMenu,
-   ContextMenuContent,
-   ContextMenuItem,
-   ContextMenuSeparator,
-   ContextMenuSub,
-   ContextMenuSubContent,
-   ContextMenuSubTrigger,
-   ContextMenuTrigger,
-} from '@/components/ui/context-menu';
+   AlertDialog,
+   AlertDialogAction,
+   AlertDialogCancel,
+   AlertDialogContent,
+   AlertDialogDescription,
+   AlertDialogFooter,
+   AlertDialogHeader,
+   AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
 import {
-   Select,
-   SelectContent,
-   SelectItem,
-   SelectTrigger,
-   SelectValue,
-} from '@/components/ui/select';
-import { cn } from '@/lib/utils';
-import { experimentStatusOptions, type ExperimentItem } from '@/lib/experiments';
-import { useExperimentCommands } from '@/src/data/experiments';
+   experimentCategoryOptions,
+   experimentStatusOptions,
+   type ExperimentCategory,
+   type ExperimentItem,
+   type ExperimentStatus,
+} from '@/lib/experiments';
+import { ExperimentCard } from './experiment-card';
+import { ExperimentDialog } from './experiment-dialog';
+import { ExperimentStatusDot } from './experiment-status';
+import { ExperimentViewer } from './experiment-viewer';
+import { useExperimentActions } from './use-experiment-actions';
 
-// Groups follow the lifecycle order and empty groups are hidden, so the list reads as a pipeline.
-export function ExperimentsBoard({ experiments }: { experiments: ExperimentItem[] }) {
-   const [editingExperiment, setEditingExperiment] = useState<ExperimentItem | null>(null);
-   const [isEditing, setIsEditing] = useState(false);
+type Selection = { id: ExperimentItem['id']; mode: 'view' | 'edit' | 'delete' };
+
+// A catalog of cards filtered by status and category; opening one reads it before editing.
+export function ExperimentsBoard({
+   experiments,
+   query,
+}: {
+   experiments: ExperimentItem[];
+   query: string;
+}) {
+   const [status, setStatus] = useState<ExperimentStatus | null>(null);
+   const [category, setCategory] = useState<ExperimentCategory | null>(null);
+   const [selection, setSelection] = useState<Selection | null>(null);
+   // Read from the live list, so the open view follows changes made elsewhere.
+   const selected = experiments.find((experiment) => experiment.id === selection?.id);
+   const close = () => setSelection(null);
 
    if (experiments.length === 0) {
       return (
          <div className="flex flex-1 flex-col items-center justify-center gap-1 p-8 text-center">
             <p className="text-sm font-medium">No experiments yet</p>
             <p className="text-sm text-muted-foreground">
-               Capture an idea here to try it later, without creating an issue.
+               Save a prompt or an idea here to try it later, without creating an issue.
             </p>
          </div>
       );
    }
 
-   const groups = experimentStatusOptions
+   const needle = query.trim().toLowerCase();
+   const matches = experiments.filter(
+      (experiment) =>
+         (!category || experiment.category === category) &&
+         [experiment.title, experiment.description, experiment.prompt]
+            .join('\n')
+            .toLowerCase()
+            .includes(needle)
+   );
+   const visible = matches.filter((experiment) => !status || experiment.status === status);
+   const statusTabs = experimentStatusOptions
       .map((option) => ({
          ...option,
-         items: experiments.filter((experiment) => experiment.status === option.id),
+         count: matches.filter((experiment) => experiment.status === option.id).length,
       }))
-      .filter((group) => group.items.length > 0);
-
-   const openEditor = (experiment: ExperimentItem) => {
-      setEditingExperiment(experiment);
-      setIsEditing(true);
-   };
+      .filter((option) => option.count > 0 || option.id === status);
+   const categories = experimentCategoryOptions.filter(
+      (option) =>
+         option.id === category ||
+         experiments.some((experiment) => experiment.category === option.id)
+   );
 
    return (
-      <div className="flex flex-col gap-6 p-4">
-         {groups.map((group) => (
-            <section key={group.id} className="flex flex-col gap-2">
-               <h2 className="text-xs font-medium text-muted-foreground uppercase">
-                  {group.label} <span className="ml-1">{group.items.length}</span>
-               </h2>
-               <ul className="divide-y rounded-md border">
-                  {group.items.map((experiment) => (
-                     <ExperimentRow
-                        key={experiment.id}
-                        experiment={experiment}
-                        dimmed={group.closed}
-                        onOpen={() => openEditor(experiment)}
-                     />
+      <div className="flex flex-col gap-3 p-3 sm:p-4">
+         <div className="flex flex-wrap items-center gap-1">
+            <FilterButton active={!status} onClick={() => setStatus(null)}>
+               All <span className="text-muted-foreground">{matches.length}</span>
+            </FilterButton>
+            {statusTabs.map((option) => (
+               <FilterButton
+                  key={option.id}
+                  active={status === option.id}
+                  onClick={() => setStatus(option.id)}
+               >
+                  <ExperimentStatusDot status={option.id} />
+                  {option.label} <span className="text-muted-foreground">{option.count}</span>
+               </FilterButton>
+            ))}
+            {categories.length > 1 ? (
+               <div className="ml-auto flex gap-1">
+                  {categories.map((option) => (
+                     <FilterButton
+                        key={option.id}
+                        active={category === option.id}
+                        onClick={() => setCategory(category === option.id ? null : option.id)}
+                     >
+                        {option.label}
+                     </FilterButton>
                   ))}
-               </ul>
-            </section>
-         ))}
-         <ExperimentDialog
-            open={isEditing}
-            onOpenChange={setIsEditing}
-            experiment={editingExperiment}
-         />
+               </div>
+            ) : null}
+         </div>
+
+         {visible.length === 0 ? (
+            <p className="p-12 text-center text-sm text-muted-foreground">No experiments match.</p>
+         ) : (
+            <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(280px,100%),1fr))] gap-3">
+               {visible.map((experiment) => (
+                  <ExperimentCard
+                     key={experiment.id}
+                     experiment={experiment}
+                     onOpen={() => setSelection({ id: experiment.id, mode: 'view' })}
+                     onEdit={() => setSelection({ id: experiment.id, mode: 'edit' })}
+                     onDelete={() => setSelection({ id: experiment.id, mode: 'delete' })}
+                  />
+               ))}
+            </ul>
+         )}
+
+         {selected && selection?.mode === 'view' ? (
+            <ExperimentViewer
+               experiment={selected}
+               onClose={close}
+               onEdit={() => setSelection({ id: selected.id, mode: 'edit' })}
+               onDelete={() => setSelection({ id: selected.id, mode: 'delete' })}
+            />
+         ) : null}
+         {selected && selection?.mode === 'edit' ? (
+            <ExperimentDialog open onOpenChange={close} experiment={selected} />
+         ) : null}
+         {selected && selection?.mode === 'delete' ? (
+            <DeleteExperimentDialog experiment={selected} onClose={close} />
+         ) : null}
       </div>
    );
 }
 
-function ExperimentRow({
+function FilterButton({ active, ...props }: React.ComponentProps<'button'> & { active: boolean }) {
+   return (
+      <Button
+         variant={active ? 'secondary' : 'ghost'}
+         size="xs"
+         className="gap-1.5"
+         aria-pressed={active}
+         {...props}
+      />
+   );
+}
+
+function DeleteExperimentDialog({
    experiment,
-   dimmed,
-   onOpen,
+   onClose,
 }: {
    experiment: ExperimentItem;
-   dimmed: boolean;
-   onOpen: () => void;
+   onClose: () => void;
 }) {
-   const router = useRouter();
-   const navigate = useNavigate();
-   const { setExperimentStatus } = useExperimentCommands();
-
-   const changeStatus = async (value: string) => {
-      const option = experimentStatusOptions.find((item) => item.id === value);
-      if (!option) return;
-
-      try {
-         await setExperimentStatus({ experimentId: experiment.id, status: option.id });
-         await router.invalidate();
-      } catch (caught) {
-         toast.error(caught instanceof Error ? caught.message : 'Could not change the status.');
-      }
-   };
+   const { remove } = useExperimentActions(experiment);
 
    return (
-      <ContextMenu>
-         <ContextMenuTrigger asChild>
-            <li
-               className={cn(
-                  'flex items-center gap-3 px-3 py-2 transition-colors hover:bg-popover',
-                  dimmed && 'opacity-60'
-               )}
-            >
-               <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left">
-                  <span className="block truncate text-sm font-medium">{experiment.title}</span>
-                  {experiment.description ? (
-                     <span className="block truncate text-xs text-muted-foreground">
-                        {experiment.description}
-                     </span>
-                  ) : null}
-               </button>
-               {experiment.projectName ? (
-                  <span className="hidden max-w-40 shrink-0 truncate rounded-md bg-accent px-1.5 py-1 text-xs sm:inline">
-                     {experiment.projectName}
-                  </span>
-               ) : null}
-               {experiment.issueIdentifier ? (
-                  <Link
-                     to="/issues/$issueIdentifier"
-                     params={{ issueIdentifier: experiment.issueIdentifier }}
-                     className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline"
-                  >
-                     {experiment.issueIdentifier}
-                  </Link>
-               ) : null}
-               <Select value={experiment.status} onValueChange={changeStatus}>
-                  <SelectTrigger aria-label="Experiment status" className="h-7 w-32 text-xs">
-                     <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                     {experimentStatusOptions.map((option) => (
-                        <SelectItem key={option.id} value={option.id}>
-                           {option.label}
-                        </SelectItem>
-                     ))}
-                  </SelectContent>
-               </Select>
-            </li>
-         </ContextMenuTrigger>
-         <ContextMenuContent className="w-56">
-            <ContextMenuItem onSelect={onOpen}>
-               <Pencil className="size-4" />
-               Edit experiment
-            </ContextMenuItem>
-            {experiment.issueIdentifier ? (
-               <ContextMenuItem
-                  onSelect={() =>
-                     void navigate({
-                        to: '/issues/$issueIdentifier',
-                        params: { issueIdentifier: experiment.issueIdentifier! },
-                     })
-                  }
-               >
-                  <ExternalLink className="size-4" />
-                  Open {experiment.issueIdentifier}
-               </ContextMenuItem>
-            ) : null}
-            <ContextMenuSeparator />
-            <ContextMenuSub>
-               <ContextMenuSubTrigger>Status</ContextMenuSubTrigger>
-               <ContextMenuSubContent className="w-48">
-                  {experimentStatusOptions.map((option) => (
-                     <ContextMenuItem key={option.id} onSelect={() => void changeStatus(option.id)}>
-                        <span>{option.label}</span>
-                        {experiment.status === option.id ? (
-                           <Check className="ml-auto size-4" />
-                        ) : null}
-                     </ContextMenuItem>
-                  ))}
-               </ContextMenuSubContent>
-            </ContextMenuSub>
-         </ContextMenuContent>
-      </ContextMenu>
+      <AlertDialog open onOpenChange={(open) => !open && onClose()}>
+         <AlertDialogContent>
+            <AlertDialogHeader>
+               <AlertDialogTitle>Delete experiment?</AlertDialogTitle>
+               <AlertDialogDescription>
+                  “{experiment.title}” will be deleted permanently.
+               </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+               <AlertDialogCancel>Cancel</AlertDialogCancel>
+               <AlertDialogAction onClick={remove}>Delete</AlertDialogAction>
+            </AlertDialogFooter>
+         </AlertDialogContent>
+      </AlertDialog>
    );
 }
