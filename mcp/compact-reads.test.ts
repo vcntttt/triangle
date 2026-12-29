@@ -3,7 +3,10 @@ import test from 'node:test';
 import { addBlocker, removeBlocker, search, setStatus } from '../convex/issues';
 import { agentView, workspaceSnapshot } from '../convex/projects';
 import {
+   formatDocumentListText,
+   formatExecutionPathText,
    formatIssueListText,
+   formatOneLineIssueConfirmation,
    formatProjectViewText,
    formatWorkspaceText,
    toCompactListProjectsJson,
@@ -201,18 +204,15 @@ function buildFixture(scale = 1) {
    return { ctx: { db } as any, tables, blockerId, blockedId };
 }
 
-test('Task 1 & 4: agentView active-first keeps all Te toca, handles bad chars, and supports coherent incremental deltas', async () => {
-   const { ctx, tables } = buildFixture(10); // 10x scale: 700+ backlog issues!
+test('agentView active-first keeps all Te toca, reports omitted counts + flags, and leaves dependent updatedAt untouched', async () => {
+   const { ctx, tables, blockedId } = buildFixture(10); // 10x scale: 700+ backlog issues
    const raw = await (agentView as any)._handler(ctx, { projectSlug: 'ponderapp' });
    assert.ok(raw);
-   assert.equal(raw.mode, 'full');
    assert.equal(raw.issues.length, 4); // 3 active + 1 backlog issue with humanAction
    assert.equal(raw.omittedBacklog, 700);
    assert.equal(raw.omittedClosed, 200);
 
    const text = formatProjectViewText({
-      mode: raw.mode,
-      rev: raw.rev,
       projectSlug: raw.projectSlug,
       project: withHealth(raw.project, raw.attentionOptions),
       areas: raw.areas,
@@ -226,58 +226,122 @@ test('Task 1 & 4: agentView active-first keeps all Te toca, handles bad chars, a
    assert.match(text, /## Te toca \(2\)/);
    assert.match(text, /Mercado Pago/);
    assert.match(text, /Elegir precio anual en CLP/);
-   assert.match(text, /700 backlog/);
-   // Newlines inside titles/humanAction are collapsed to ↵ so no row breaks across lines.
+   assert.match(
+      text,
+      /omitidas: 700 backlog \(includeBacklog:true\), 200 cerradas \(includeClosed:true\)/
+   );
    for (const line of text.split('\n')) {
       assert.ok(!line.includes('\r'));
    }
 
-   // Task 4a: Re-read with no changes -> single-line unchanged delta
-   const unchanged = await (agentView as any)._handler(ctx, {
-      projectSlug: 'ponderapp',
-      since: raw.rev,
+   // Completing a blocker by identifier must NOT alter the blocked dependent's updatedAt.
+   const blockedBefore = tables.issues.find((issue) => issue._id === blockedId)!.updatedAt;
+   const updated = await (setStatus as any)._handler(ctx, {
+      issueId: 'PON-1',
+      status: 'completed',
    });
-   assert.equal(unchanged.unchanged, true);
-   const unchangedText = formatProjectViewText({
-      mode: unchanged.mode,
-      unchanged: unchanged.unchanged,
-      rev: unchanged.rev,
-      projectSlug: unchanged.projectSlug,
-      counts: unchanged.counts,
-   });
-   assert.ok(
-      unchangedText.length < 150,
-      `Expected tiny unchanged delta, got ${unchangedText.length}`
+   assert.equal(updated.status, 'completed');
+   assert.equal(
+      tables.issues.find((issue) => issue._id === blockedId)!.updatedAt,
+      blockedBefore,
+      'Completing a blocker must not mutate dependent updatedAt'
    );
 
-   // Task 4b: Completing the blocker by identifier touches the blocked issue so delta reports BOTH!
-   await (setStatus as any)._handler(ctx, { issueId: 'PON-1', status: 'completed' });
-   const delta = await (agentView as any)._handler(ctx, {
-      projectSlug: 'ponderapp',
-      since: raw.rev,
-   });
-   assert.equal(delta.unchanged, false);
-   const changedIdents = delta.updated.map((issue: any) => issue.identifier);
-   assert.ok(changedIdents.includes('PON-1'));
-   assert.ok(changedIdents.includes('PON-2'));
-   assert.deepEqual(delta.updated.find((issue: any) => issue.identifier === 'PON-2').blockedBy, []);
+   // Unknown status errors list valid statuses directly (avoiding a workspace lookup).
+   await assert.rejects(
+      () => (setStatus as any)._handler(ctx, { issueId: 'PON-2', status: 'not-a-status' }),
+      /Valid statuses: .*in-progress/
+   );
 
-   // Blocker mutations accept identifiers and touch blockedIssue.updatedAt.
-   const revBeforeBlock = delta.rev;
+   // Blocker mutations accept human-readable identifiers directly.
    await (addBlocker as any)._handler(ctx, { blockedIssueId: 'PON-2', blockerIssueId: 'PON-5' });
-   const afterBlock = await (agentView as any)._handler(ctx, {
-      projectSlug: 'ponderapp',
-      since: revBeforeBlock,
-   });
-   assert.ok(afterBlock.updated.some((issue: any) => issue.identifier === 'PON-2'));
+   assert.equal(tables.issueRelations.length, 2);
    await (removeBlocker as any)._handler(ctx, { blockedIssueId: 'PON-2', blockerIssueId: 'PON-5' });
    assert.equal(tables.issueRelations.length, 1);
 });
 
-test('Task 2 & 3: search by project slug, query, and readyOnly + external consumer compatibility', async () => {
+test('execution path text carries full objective context and writes confirm in one line', () => {
+   const pathText = formatExecutionPathText({
+      objectives: [{ identifier: 'PON-167', title: 'Validar pagos', status: 'in-progress' }],
+      summary:
+         '2 issues conducen al objetivo: 0 completados y 2 pendientes. 1 se pueden ejecutar ahora.',
+      readyNow: [{ identifier: 'PON-160', title: 'Configurar webhook', priority: 'high' }],
+      recommendedStages: [['PON-160'], ['PON-167']],
+      issues: [
+         {
+            identifier: 'PON-167',
+            title: 'Validar pagos',
+            description: 'Descripción completa del objetivo.',
+            status: 'in-progress',
+            priority: 'high',
+            humanAction: 'Probar cobro en producción',
+            resolution: null,
+            state: 'blocked',
+            objective: true,
+            reason: 'Esperando a PON-160.',
+            project: { slug: 'ponderapp' },
+            area: { name: 'Pagos' },
+            labels: [{ name: 'billing' }],
+            parentIssue: null,
+            subissues: [],
+            pendingBlockers: [{ identifier: 'PON-160', status: 'to-do' }],
+            unlocks: [],
+            comments: [
+               {
+                  authorId: 'claude',
+                  kind: 'comment',
+                  body: 'Webhook probado en staging.',
+                  createdAt: '2026-12-28T18:00:00.000Z',
+               },
+            ],
+            artifacts: [
+               {
+                  kind: 'research',
+                  title: 'PR #42',
+                  url: 'https://github.com/example/pr/42',
+                  description: 'Cambio de webhook',
+               },
+            ],
+            documents: [{ id: 'doc1', title: 'Plan de pagos', path: 'docs/pagos.md' }],
+         },
+      ],
+      diagnostics: null,
+   });
+   assert.match(pathText, /TE TOCA: Probar cobro en producción/);
+   assert.match(pathText, /### Comments \(1\)/);
+   assert.match(pathText, /Webhook probado en staging/);
+   assert.match(pathText, /### Artifacts \(1\)/);
+   assert.match(pathText, /### Documents \(1\)/);
+   assert.match(pathText, /Plan de pagos \(docs\/pagos\.md\)/);
+
+   const oneLine = formatOneLineIssueConfirmation({
+      identifier: 'PON-167',
+      title: 'Validar pagos\tcon salto\nde línea',
+      status: 'technical-review',
+      humanAction: 'Confirmar cobro',
+   });
+   assert.equal(
+      oneLine,
+      'PON-167: technical-review — Validar pagos con salto ↵ de línea. Te toca: Confirmar cobro'
+   );
+
+   const docs = Array.from({ length: 250 }, (_, index) => ({
+      id: `doc_${index}`,
+      title: `Documento ${index}`,
+      source: (index % 2 === 0 ? 'repository' : 'triangle') as 'repository' | 'triangle',
+      path: index % 2 === 0 ? `docs/file-${index}.md` : null,
+      project: { slug: index % 3 === 0 ? 'ponderapp' : 'homelab', name: 'Project' },
+      updatedAt: Date.UTC(2026, 11, 28),
+   }));
+   const docText = formatDocumentListText(docs);
+   assert.match(docText, /## ponderapp/);
+   assert.match(docText, /## homelab/);
+   assert.ok(docText.length < 18000, `Expected compact 250-doc list, got ${docText.length}`);
+});
+
+test('search by project slug, query, and readyOnly + external consumer compatibility', async () => {
    const { ctx } = buildFixture(2);
 
-   // Task 2: Find issue by text query without dumping 140+ backlog issues
    const found = await (search as any)._handler(ctx, {
       project: 'ponderapp',
       query: 'notificaciones iOS',
@@ -288,30 +352,27 @@ test('Task 2 & 3: search by project slug, query, and readyOnly + external consum
    assert.equal(typeof found[0].title, 'string');
    assert.equal(typeof found[0].updatedAt, 'string');
 
-   // Task 3: Pick ready work (excludes blocked PON-2, humanAction PON-3/PON-4, and completed)
    const ready = await (search as any)._handler(ctx, {
       project: 'PON',
       readyOnly: true,
       limit: 5,
    });
    assert.equal(ready.length, 5);
-   assert.equal(ready[0].identifier, 'PON-1'); // urgent comes first!
-   assert.ok(!ready.some((row: any) => row.identifier === 'PON-2')); // blocked!
-   assert.ok(!ready.some((row: any) => row.identifier === 'PON-3')); // humanAction!
+   assert.equal(ready[0].identifier, 'PON-1');
+   assert.ok(!ready.some((row: any) => row.identifier === 'PON-2'));
+   assert.ok(!ready.some((row: any) => row.identifier === 'PON-3'));
    assert.ok(!ready.some((row: any) => row.status === 'completed'));
 
-   // morning-brief.py contract: JSON parseable with required keys
+   // morning-brief.py contract: JSON parseable with required keys.
    const sparseJson = JSON.parse(JSON.stringify(toSparseIssueJson(ready)));
    assert.equal(sparseJson[0].identifier, 'PON-1');
    assert.equal(sparseJson[0].status, 'in-progress');
    assert.equal(sparseJson[0].priority, 'urgent');
    assert.ok(!('id' in sparseJson[0]));
 
-   // Text mode works cleanly for agent scans
    const textList = formatIssueListText(ready, false);
    assert.match(textList, /PON-1/);
 
-   // Single-query workspace snapshot + compact list_projects JSON (morning-brief.py compatible)
    const ws = await (workspaceSnapshot as any)._handler(ctx, {});
    const hydratedProjects = ws.projects.map((project: any) =>
       withHealth(project, ws.projectAttentions)

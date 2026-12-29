@@ -16,8 +16,20 @@ export const documentSummary = v.object({
    updatedAt: v.number(),
 });
 
-export async function summarizeDocument(ctx: QueryCtx, document: Doc<'documents'>) {
-   const project = document.projectId ? await ctx.db.get(document.projectId) : null;
+export async function summarizeDocument(
+   ctx: QueryCtx,
+   document: Doc<'documents'>,
+   projectCache?: Map<Id<'projects'>, Doc<'projects'> | null>
+) {
+   let project: Doc<'projects'> | null = null;
+   if (document.projectId) {
+      if (projectCache?.has(document.projectId)) {
+         project = projectCache.get(document.projectId) ?? null;
+      } else {
+         project = await ctx.db.get(document.projectId);
+         projectCache?.set(document.projectId, project);
+      }
+   }
    return {
       id: document._id,
       title: document.title,
@@ -27,6 +39,16 @@ export async function summarizeDocument(ctx: QueryCtx, document: Doc<'documents'
       project: project ? { id: project._id, name: project.name, slug: project.slug } : null,
       updatedAt: document.updatedAt,
    };
+}
+
+export async function preloadDocumentProjects(ctx: QueryCtx, documents: Doc<'documents'>[]) {
+   const uniqueIds = Array.from(
+      new Set(documents.flatMap((document) => (document.projectId ? [document.projectId] : [])))
+   );
+   const projects = await Promise.all(uniqueIds.map((id) => ctx.db.get(id)));
+   return new Map<Id<'projects'>, Doc<'projects'> | null>(
+      uniqueIds.map((id, index) => [id, projects[index] ?? null])
+   );
 }
 
 export async function getDocumentContent(ctx: QueryCtx, documentId: Id<'documents'>) {

@@ -37,17 +37,13 @@ export interface CompactProjectMeta {
 }
 
 export interface AgentProjectView {
-   mode: 'full' | 'delta';
-   unchanged?: boolean;
-   rev: number;
    projectSlug: string;
-   project?: CompactProjectMeta;
-   areas?: string[];
+   project: CompactProjectMeta;
+   areas: string[];
    counts: Record<string, number>;
-   issues?: CompactIssueRow[];
-   updated?: CompactIssueRow[];
-   omittedBacklog?: number;
-   omittedClosed?: number;
+   issues: CompactIssueRow[];
+   omittedBacklog: number;
+   omittedClosed: number;
 }
 
 export interface WorkspaceSnapshotView {
@@ -114,52 +110,28 @@ export function formatCounts(counts: Record<string, number>): string {
 }
 
 export function formatProjectViewText(view: AgentProjectView): string {
-   if (view.mode === 'delta' && view.unchanged) {
-      return `unchanged | project:${view.projectSlug} | rev:${view.rev} | counts: ${formatCounts(view.counts)}`;
-   }
-
    const lines: string[] = [];
-   if (view.project) {
-      const p = view.project;
-      const parts = [
-         `# ${sanitizeInline(p.name)} (${p.slug}, ${p.key})`,
-         p.status,
-         p.priority,
-         p.attention,
-         formatHealthTag(p),
-         `rev:${view.rev}`,
-      ];
-      if (p.targetDate) parts.push(`target:${shortDate(p.targetDate)}`);
-      lines.push(parts.join(' | '));
-      if (view.areas && view.areas.length > 0) {
-         lines.push(`areas: ${view.areas.map(sanitizeInline).join(', ')}`);
-      }
-      lines.push(`counts: ${formatCounts(view.counts)}`);
-      if (p.latestUpdate) {
-         lines.push(
-            `update (${shortDate(p.latestUpdate.createdAt)}, ${p.latestUpdate.health}): ${sanitizeInline(p.latestUpdate.body)}`
-         );
-      }
-   } else {
+   const p = view.project;
+   const parts = [
+      `# ${sanitizeInline(p.name)} (${p.slug}, ${p.key})`,
+      p.status,
+      p.priority,
+      p.attention,
+      formatHealthTag(p),
+   ];
+   if (p.targetDate) parts.push(`target:${shortDate(p.targetDate)}`);
+   lines.push(parts.join(' | '));
+   if (view.areas.length > 0) {
+      lines.push(`areas: ${view.areas.map(sanitizeInline).join(', ')}`);
+   }
+   lines.push(`counts: ${formatCounts(view.counts)}`);
+   if (p.latestUpdate) {
       lines.push(
-         `delta | project:${view.projectSlug} | rev:${view.rev} | counts: ${formatCounts(view.counts)}`
+         `update (${shortDate(p.latestUpdate.createdAt)}, ${p.latestUpdate.health}): ${sanitizeInline(p.latestUpdate.body)}`
       );
-      if (view.areas) lines.push(`areas: ${view.areas.map(sanitizeInline).join(', ')}`);
    }
 
-   if (view.mode === 'delta') {
-      const updated = view.updated ?? [];
-      if (updated.length > 0) {
-         lines.push(`## Cambios (${updated.length})`);
-         for (const issue of updated) {
-            lines.push(formatIssueLine(issue, { includeStatus: true }));
-         }
-      }
-      return lines.join('\n');
-   }
-
-   const issues = view.issues ?? [];
-   const awaitingHuman = issues.filter((issue) => Boolean(issue.humanAction));
+   const awaitingHuman = view.issues.filter((issue) => Boolean(issue.humanAction));
    if (awaitingHuman.length > 0) {
       lines.push(`## Te toca (${awaitingHuman.length})`);
       for (const issue of awaitingHuman) {
@@ -167,7 +139,7 @@ export function formatProjectViewText(view: AgentProjectView): string {
       }
    }
 
-   const others = issues.filter((issue) => !issue.humanAction);
+   const others = view.issues.filter((issue) => !issue.humanAction);
    const byStatus = new Map<string, CompactIssueRow[]>();
    for (const issue of others) {
       const bucket = byStatus.get(issue.status) ?? [];
@@ -182,10 +154,56 @@ export function formatProjectViewText(view: AgentProjectView): string {
    }
 
    const omitted: string[] = [];
-   if (view.omittedBacklog) omitted.push(`${view.omittedBacklog} backlog (includeBacklog:true)`);
-   if (view.omittedClosed) omitted.push(`${view.omittedClosed} cerradas (includeClosed:true)`);
+   if (view.omittedBacklog > 0) {
+      omitted.push(`${view.omittedBacklog} backlog (includeBacklog:true)`);
+   }
+   if (view.omittedClosed > 0) {
+      omitted.push(`${view.omittedClosed} cerradas (includeClosed:true)`);
+   }
    if (omitted.length > 0) {
       lines.push(`omitidas: ${omitted.join(', ')}`);
+   }
+   return lines.join('\n');
+}
+
+export function formatOneLineIssueConfirmation(issue: {
+   identifier: string;
+   title: string;
+   status: string;
+   humanAction: string | null;
+}): string {
+   const human = issue.humanAction ? `. Te toca: ${sanitizeInline(issue.humanAction)}` : '';
+   return `${issue.identifier}: ${issue.status} — ${sanitizeInline(issue.title)}${human}`;
+}
+
+export function formatDocumentListText(
+   documents: Array<{
+      id: string;
+      title: string;
+      source: 'triangle' | 'repository';
+      path: string | null;
+      project: { slug: string; name: string } | null;
+      updatedAt: number;
+      excerpt?: string;
+   }>
+): string {
+   if (documents.length === 0) return '0 documents.';
+   const grouped = new Map<string, typeof documents>();
+   for (const doc of documents) {
+      const group = doc.project ? doc.project.slug : 'sin-proyecto';
+      const bucket = grouped.get(group) ?? [];
+      bucket.push(doc);
+      grouped.set(group, bucket);
+   }
+   const lines: string[] = [];
+   for (const [group, bucket] of grouped.entries()) {
+      lines.push(`## ${group} (${bucket.length})`);
+      for (const doc of bucket) {
+         const source = doc.source === 'repository' ? 'repo' : 'tri';
+         const path = doc.path ? ` (${doc.path})` : '';
+         const excerpt = doc.excerpt ? ` — ${sanitizeInline(doc.excerpt)}` : '';
+         lines.push(`${doc.id}\t[${source}] ${sanitizeInline(doc.title)}${path}${excerpt}`);
+      }
    }
    return lines.join('\n');
 }
@@ -425,6 +443,8 @@ export function formatExecutionPathText(path: {
       description: string | null;
       status: string;
       priority: string;
+      humanAction?: string | null;
+      resolution?: string | null;
       state: string;
       objective: boolean;
       reason: string;
@@ -435,6 +455,9 @@ export function formatExecutionPathText(path: {
       subissues: Array<{ identifier: string; status: string }>;
       pendingBlockers: Array<{ identifier: string; status: string }>;
       unlocks: Array<{ identifier: string }>;
+      comments?: Array<{ authorId: string; kind: string; body: string; createdAt: string }>;
+      artifacts?: Array<{ kind: string; title: string; url: string; description: string | null }>;
+      documents?: Array<{ id: string; title: string; path: string | null }>;
    }>;
    diagnostics: { warning: string; issueIds: string[] } | null;
 }): string {
@@ -471,6 +494,9 @@ export function formatExecutionPathText(path: {
             : '',
       ].filter(Boolean);
       lines.push(`## ${issue.identifier} [${tags.join(' | ')}] ${sanitizeInline(issue.title)}`);
+      if (issue.humanAction) {
+         lines.push(`TE TOCA: ${sanitizeInline(issue.humanAction)}`);
+      }
       if (issue.subissues.length > 0) {
          lines.push(
             `subissues: ${issue.subissues.map((s) => `${s.identifier}(${s.status})`).join(', ')}`
@@ -478,6 +504,35 @@ export function formatExecutionPathText(path: {
       }
       if (issue.description) {
          lines.push(issue.description.trim());
+      }
+      if (issue.resolution) {
+         lines.push(`### Resolution`, issue.resolution.trim());
+      }
+      if (issue.comments && issue.comments.length > 0) {
+         lines.push(`### Comments (${issue.comments.length})`);
+         for (const comment of issue.comments) {
+            const kind = comment.kind === 'triage-note' ? '[triage] ' : '';
+            lines.push(
+               `- ${shortDate(comment.createdAt)} ${comment.authorId}: ${kind}${comment.body.trim()}`
+            );
+         }
+      }
+      if (issue.artifacts && issue.artifacts.length > 0) {
+         lines.push(`### Artifacts (${issue.artifacts.length})`);
+         for (const artifact of issue.artifacts) {
+            const desc = artifact.description ? ` — ${sanitizeInline(artifact.description)}` : '';
+            lines.push(
+               `- [${artifact.kind}] ${sanitizeInline(artifact.title)}: ${artifact.url}${desc}`
+            );
+         }
+      }
+      if (issue.documents && issue.documents.length > 0) {
+         lines.push(`### Documents (${issue.documents.length})`);
+         for (const doc of issue.documents) {
+            lines.push(
+               `- ${doc.id}: ${sanitizeInline(doc.title)}${doc.path ? ` (${doc.path})` : ''}`
+            );
+         }
       }
    }
    return lines.join('\n');

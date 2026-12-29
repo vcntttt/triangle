@@ -1,6 +1,7 @@
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { createExecutionPath, type ExecutionPathIssue } from '../mcp/execution-path';
 import { listIssueDocuments } from './documentRecords';
 import { applyIssueStatusAutomations } from './issueAutomations';
 import { listIssueStatusOptions } from './issueStatusOptions';
@@ -77,6 +78,11 @@ async function getStatusOption(ctx: MutationCtx, status: string) {
       .unique();
    if (stored) return stored.deletedAt === undefined ? stored : null;
    return defaultIssueStatuses.find((item) => item.id === status) ?? null;
+}
+
+async function unknownStatusError(ctx: MutationCtx, status: string) {
+   const valid = (await listIssueStatusOptions(ctx)).map((option) => option.id).join(', ');
+   return new Error(`Unknown issue status: ${status}. Valid statuses: ${valid}.`);
 }
 
 async function getStatusType(ctx: MutationCtx, statusId: string): Promise<string | null> {
@@ -343,7 +349,7 @@ async function listIssues(
 
 async function assertCanEnterStatus(ctx: MutationCtx, issueId: Id<'issues'>, status: string) {
    const option = await getStatusOption(ctx, status);
-   if (!option) throw new Error(`Unknown issue status: ${status}.`);
+   if (!option) throw await unknownStatusError(ctx, status);
    if (option.type === 'unstarted') return;
    const relations = await ctx.db
       .query('issueRelations')
@@ -375,10 +381,6 @@ export async function transitionIssueStatus(
    options: { validate?: boolean; patch?: Partial<Doc<'issues'>> } = {}
 ) {
    if (options.validate !== false) await assertCanEnterStatus(ctx, issue._id, status);
-   const wasResolved =
-      issue.status === 'archived' ||
-      issue.status === 'canceled' ||
-      (await getStatusType(ctx, issue.status)) === 'completed';
    const closes =
       status === 'archived' ||
       status === 'canceled' ||
@@ -389,16 +391,6 @@ export async function transitionIssueStatus(
       status,
       updatedAt,
    });
-   if (wasResolved !== closes) {
-      // Touch direct dependents so incremental project reads (`since`) see newly unblocked/reblocked issues.
-      const dependents = await ctx.db
-         .query('issueRelations')
-         .withIndex('by_blocker', (q) => q.eq('blockerIssueId', issue._id))
-         .collect();
-      await Promise.all(
-         dependents.map((relation) => ctx.db.patch(relation.blockedIssueId, { updatedAt }))
-      );
-   }
    if (issue.status !== status) {
       await recordIssueActivity(ctx, {
          issueId: issue._id,
@@ -781,31 +773,75 @@ export const detail = query({
 });
 
 // One flat row per issue, without descriptions: enough to choose issues, cheap for agents to read.
+// Loads only referenced projects, areas, labels, and relations to avoid full-table scans on filtered queries.
 export async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
-   const [projects, areas, labels, relations, statusOptions] = await Promise.all([
-      ctx.db.query('projects').collect(),
-      ctx.db.query('projectAreas').collect(),
-      ctx.db.query('labels').collect(),
-      ctx.db.query('issueRelations').collect(),
+   if (issues.length === 0) return [];
+
+   const uniqueProjectIds = Array.from(
+      new Set(issues.flatMap((issue) => (issue.projectId ? [issue.projectId] : [])))
+   );
+   const uniqueAreaIds = Array.from(
+      new Set(issues.flatMap((issue) => (issue.areaId ? [issue.areaId] : [])))
+   );
+   const uniqueLabelIds = Array.from(new Set(issues.flatMap((issue) => issue.labelIds)));
+
+   const useIndexedRelations = issues.length <= 60;
+   const [projectDocs, areaDocs, labelDocs, relations, statusOptions] = await Promise.all([
+      Promise.all(uniqueProjectIds.map((id) => ctx.db.get(id))),
+      Promise.all(uniqueAreaIds.map((id) => ctx.db.get(id))),
+      Promise.all(uniqueLabelIds.map((id) => ctx.db.get(id))),
+      useIndexedRelations
+         ? Promise.all(
+              issues.map((issue) =>
+                 ctx.db
+                    .query('issueRelations')
+                    .withIndex('by_blocked', (q) => q.eq('blockedIssueId', issue._id))
+                    .collect()
+              )
+           ).then((groups) => groups.flat())
+         : ctx.db.query('issueRelations').collect(),
       listIssueStatusOptions(ctx),
    ]);
    const resolvedStatuses = new Set([
       'archived',
       ...statusOptions.flatMap((option) => (option.type === 'completed' ? [option.id] : [])),
    ]);
-   const projectSlugs = new Map(projects.map((project) => [project._id, project.slug]));
-   const areaNames = new Map(areas.map((area) => [area._id, area.name]));
-   const labelNames = new Map(labels.map((label) => [label._id, label.name]));
+   const projectSlugs = new Map(
+      projectDocs
+         .filter((project): project is Doc<'projects'> => project !== null)
+         .map((project) => [project._id, project.slug])
+   );
+   const areaNames = new Map(
+      areaDocs
+         .filter((area): area is Doc<'projectAreas'> => area !== null)
+         .map((area) => [area._id, area.name])
+   );
+   const labelNames = new Map(
+      labelDocs
+         .filter((label): label is Doc<'labels'> => label !== null)
+         .map((label) => [label._id, label.name])
+   );
    const known = new Map(issues.map((issue) => [issue._id, issue]));
-   const related = relations.filter((relation) => known.has(relation.blockedIssueId));
+   const related = useIndexedRelations
+      ? relations
+      : relations.filter((relation) => known.has(relation.blockedIssueId));
    const missingIds = new Set(
       [
          ...related.map((relation) => relation.blockerIssueId),
-         ...issues.flatMap((issue) => issue.parentIssueId ?? []),
+         ...issues.flatMap((issue) => (issue.parentIssueId ? [issue.parentIssueId] : [])),
       ].filter((id) => !known.has(id))
    );
    for (const issue of await Promise.all(Array.from(missingIds, (id) => ctx.db.get(id)))) {
       if (issue) known.set(issue._id, issue);
+   }
+
+   const blockersByIssue = new Map<Id<'issues'>, string[]>();
+   for (const relation of related) {
+      const blocker = known.get(relation.blockerIssueId);
+      if (!blocker || resolvedStatuses.has(blocker.status)) continue;
+      const list = blockersByIssue.get(relation.blockedIssueId) ?? [];
+      list.push(blocker.identifier);
+      blockersByIssue.set(relation.blockedIssueId, list);
    }
 
    return issues.map((issue) => ({
@@ -818,16 +854,276 @@ export async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
       area: (issue.areaId && areaNames.get(issue.areaId)) ?? null,
       labels: issue.labelIds.flatMap((id) => labelNames.get(id) ?? []),
       parent: (issue.parentIssueId && known.get(issue.parentIssueId)?.identifier) ?? null,
-      blockedBy: related.flatMap((relation) => {
-         if (relation.blockedIssueId !== issue._id) return [];
-         const blocker = known.get(relation.blockerIssueId);
-         return blocker && !resolvedStatuses.has(blocker.status) ? [blocker.identifier] : [];
-      }),
+      blockedBy: blockersByIssue.get(issue._id) ?? [],
       humanAction: toNullable(issue.humanAction),
       dueDate: issue.dueDate ? nowIso(issue.dueDate) : null,
       updatedAt: nowIso(issue.updatedAt),
    }));
 }
+
+// Traverses only the objective issues and their transitive blockers using indexes,
+// instead of loading every issue in the workspace via issues:page.
+export const executionPath = query({
+   args: {
+      objectiveIdentifiers: v.array(v.string()),
+      includeCompleted: v.optional(v.boolean()),
+   },
+   handler: async (ctx, { objectiveIdentifiers, includeCompleted }) => {
+      const normalized = Array.from(
+         new Set(objectiveIdentifiers.map((identifier) => identifier.trim().toUpperCase()))
+      ).filter(Boolean);
+
+      const [objectiveDocs, statusOptions] = await Promise.all([
+         Promise.all(
+            normalized.map((identifier) =>
+               ctx.db
+                  .query('issues')
+                  .withIndex('by_identifier', (q) => q.eq('identifier', identifier))
+                  .unique()
+            )
+         ),
+         listIssueStatusOptions(ctx),
+      ]);
+
+      const missing = normalized.filter((_, index) => objectiveDocs[index] === null);
+      if (missing.length > 0) {
+         throw new Error(`Unknown objective identifiers: ${missing.join(', ')}.`);
+      }
+
+      const objectiveIds = new Set(objectiveDocs.map((doc) => doc!._id));
+      const issueMap = new Map<Id<'issues'>, Doc<'issues'>>();
+      const blockedByEdges = new Map<Id<'issues'>, Id<'issues'>[]>();
+      const blocksEdges = new Map<Id<'issues'>, Id<'issues'>[]>();
+      const queue: Doc<'issues'>[] = [];
+
+      for (const doc of objectiveDocs) {
+         if (doc && !issueMap.has(doc._id)) {
+            issueMap.set(doc._id, doc);
+            queue.push(doc);
+         }
+      }
+
+      while (queue.length > 0) {
+         const batch = queue.splice(0, queue.length);
+         const relationGroups = await Promise.all(
+            batch.map((issue) =>
+               ctx.db
+                  .query('issueRelations')
+                  .withIndex('by_blocked', (q) => q.eq('blockedIssueId', issue._id))
+                  .collect()
+            )
+         );
+         const unseenIds = new Set<Id<'issues'>>();
+         batch.forEach((issue, index) => {
+            const blockerIds = relationGroups[index]!.map((relation) => relation.blockerIssueId);
+            blockedByEdges.set(issue._id, blockerIds);
+            for (const blockerId of blockerIds) {
+               const list = blocksEdges.get(blockerId) ?? [];
+               list.push(issue._id);
+               blocksEdges.set(blockerId, list);
+               if (!issueMap.has(blockerId)) unseenIds.add(blockerId);
+            }
+         });
+         if (unseenIds.size > 0) {
+            const fetched = await Promise.all(Array.from(unseenIds, (id) => ctx.db.get(id)));
+            for (const doc of fetched) {
+               if (doc && !issueMap.has(doc._id)) {
+                  issueMap.set(doc._id, doc);
+                  queue.push(doc);
+               }
+            }
+         }
+      }
+
+      const nodes = Array.from(issueMap.values());
+      const uniqueProjectIds = Array.from(
+         new Set(nodes.flatMap((doc) => (doc.projectId ? [doc.projectId] : [])))
+      );
+      const uniqueAreaIds = Array.from(
+         new Set(nodes.flatMap((doc) => (doc.areaId ? [doc.areaId] : [])))
+      );
+      const uniqueLabelIds = Array.from(new Set(nodes.flatMap((doc) => doc.labelIds)));
+      const uniqueParentIds = Array.from(
+         new Set(
+            nodes.flatMap((doc) =>
+               doc.parentIssueId && !issueMap.has(doc.parentIssueId) ? [doc.parentIssueId] : []
+            )
+         )
+      );
+
+      const objectiveList = objectiveDocs.filter((doc): doc is Doc<'issues'> => doc !== null);
+      const [
+         projectDocs,
+         areaDocs,
+         labelDocs,
+         parentDocs,
+         subissueGroups,
+         objectiveComments,
+         objectiveArtifacts,
+         objectiveDocuments,
+      ] = await Promise.all([
+         Promise.all(uniqueProjectIds.map((id) => ctx.db.get(id))),
+         Promise.all(uniqueAreaIds.map((id) => ctx.db.get(id))),
+         Promise.all(uniqueLabelIds.map((id) => ctx.db.get(id))),
+         Promise.all(uniqueParentIds.map((id) => ctx.db.get(id))),
+         Promise.all(
+            nodes.map((doc) =>
+               ctx.db
+                  .query('issues')
+                  .withIndex('by_parent_issue', (q) => q.eq('parentIssueId', doc._id))
+                  .collect()
+            )
+         ),
+         Promise.all(
+            objectiveList.map((doc) =>
+               ctx.db
+                  .query('issueComments')
+                  .withIndex('by_issue_createdAt', (q) => q.eq('issueId', doc._id))
+                  .collect()
+            )
+         ),
+         Promise.all(
+            objectiveList.map((doc) =>
+               ctx.db
+                  .query('issueArtifacts')
+                  .withIndex('by_issue_createdAt', (q) => q.eq('issueId', doc._id))
+                  .collect()
+            )
+         ),
+         Promise.all(objectiveList.map((doc) => listIssueDocuments(ctx, doc._id))),
+      ]);
+
+      const commentsByObjective = new Map(
+         objectiveList.map((doc, index) => [
+            doc._id,
+            objectiveComments[index]!.map((comment) => ({
+               authorId: comment.authorId,
+               kind: comment.kind,
+               body: comment.body,
+               createdAt: nowIso(comment.createdAt),
+            })),
+         ])
+      );
+      const artifactsByObjective = new Map(
+         objectiveList.map((doc, index) => [
+            doc._id,
+            objectiveArtifacts[index]!.map((artifact) => ({
+               kind: artifact.kind,
+               title: artifact.title,
+               url: artifact.url,
+               description: toNullable(artifact.description),
+            })),
+         ])
+      );
+      const documentsByObjective = new Map(
+         objectiveList.map((doc, index) => [
+            doc._id,
+            objectiveDocuments[index]!.map((document) => ({
+               id: document.id,
+               title: document.title,
+               path: document.path,
+            })),
+         ])
+      );
+
+      const projectsById = new Map(
+         projectDocs
+            .filter((project): project is Doc<'projects'> => project !== null)
+            .map((project) => [project._id, project])
+      );
+      const areasById = new Map(
+         areaDocs
+            .filter((area): area is Doc<'projectAreas'> => area !== null)
+            .map((area) => [area._id, area])
+      );
+      const labelsById = new Map(
+         labelDocs
+            .filter((label): label is Doc<'labels'> => label !== null)
+            .map((label) => [label._id, label])
+      );
+      const parentsById = new Map<Id<'issues'>, Doc<'issues'>>(issueMap);
+      for (const parent of parentDocs) {
+         if (parent) parentsById.set(parent._id, parent);
+      }
+
+      const pathIssues: ExecutionPathIssue[] = nodes
+         .toSorted(
+            (left, right) => left.rank.localeCompare(right.rank) || left.createdAt - right.createdAt
+         )
+         .map((doc) => {
+            const nodeIndex = nodes.indexOf(doc);
+            const project = doc.projectId ? projectsById.get(doc.projectId) : undefined;
+            const area = doc.areaId ? areasById.get(doc.areaId) : undefined;
+            const parent = doc.parentIssueId ? parentsById.get(doc.parentIssueId) : undefined;
+            const subissues = (subissueGroups[nodeIndex] ?? [])
+               .toSorted((left, right) => right.rank.localeCompare(left.rank))
+               .map((child) => ({
+                  id: child._id,
+                  identifier: child.identifier,
+                  title: child.title,
+                  status: child.status,
+               }));
+            const blockedBy = (blockedByEdges.get(doc._id) ?? [])
+               .map((id) => issueMap.get(id))
+               .filter((blocker): blocker is Doc<'issues'> => blocker !== undefined)
+               .map((blocker) => ({
+                  id: blocker._id,
+                  identifier: blocker.identifier,
+                  title: blocker.title,
+                  status: blocker.status,
+               }));
+            const blocks = (blocksEdges.get(doc._id) ?? [])
+               .map((id) => issueMap.get(id))
+               .filter((blocked): blocked is Doc<'issues'> => blocked !== undefined)
+               .map((blocked) => ({
+                  id: blocked._id,
+                  identifier: blocked.identifier,
+                  title: blocked.title,
+                  status: blocked.status,
+               }));
+
+            const isObjective = objectiveIds.has(doc._id);
+            return {
+               id: doc._id,
+               identifier: doc.identifier,
+               title: doc.title,
+               // Objectives carry full execution context (description, comments, artifacts, documents)
+               // so agents do not need a redundant follow-up triangle_get_issue call.
+               description: isObjective ? toNullable(doc.description) : null,
+               status: doc.status,
+               priority: doc.priority,
+               assigneeId: toNullable(doc.assigneeId),
+               estimatedHours: toNullable(doc.estimatedHours),
+               dueDate: doc.dueDate ? nowIso(doc.dueDate) : null,
+               ...(doc.humanAction ? { humanAction: doc.humanAction } : {}),
+               ...(isObjective && doc.resolution ? { resolution: doc.resolution } : {}),
+               project: project
+                  ? { id: project._id, name: project.name, slug: project.slug }
+                  : null,
+               area: area ? { id: area._id, name: area.name } : null,
+               labels: doc.labelIds.flatMap((id) => {
+                  const label = labelsById.get(id);
+                  return label ? [{ id: label._id, name: label.name }] : [];
+               }),
+               parentIssue: parent
+                  ? { id: parent._id, identifier: parent.identifier, title: parent.title }
+                  : null,
+               subissues,
+               blockedBy,
+               blocks,
+               ...(isObjective
+                  ? {
+                       comments: commentsByObjective.get(doc._id) ?? [],
+                       artifacts: artifactsByObjective.get(doc._id) ?? [],
+                       documents: documentsByObjective.get(doc._id) ?? [],
+                    }
+                  : {}),
+            };
+         });
+
+      return createExecutionPath(pathIssues, statusOptions, objectiveIdentifiers, includeCompleted);
+   },
+});
 
 export const search = query({
    args: {
@@ -847,7 +1143,8 @@ export const search = query({
    },
    handler: async (ctx, input) => {
       const labelIds = new Set(input.labelIds ?? []);
-      const statuses = new Set(input.statuses ?? []);
+      const statusList = Array.from(new Set(input.statuses ?? []));
+      const statuses = new Set(statusList);
       const parseBoundary = (value: string | undefined) =>
          value === undefined ? undefined : new Date(value).getTime();
       const createdBefore = parseBoundary(input.createdBefore);
@@ -882,12 +1179,62 @@ export const search = query({
          ...statusOptions.flatMap((option) => (option.type === 'completed' ? [option.id] : [])),
       ]);
 
-      const candidates = await (resolvedProjectId
-         ? ctx.db
-              .query('issues')
-              .withIndex('by_project', (q) => q.eq('projectId', resolvedProjectId))
-              .collect()
-         : ctx.db.query('issues').withIndex('by_rank').collect());
+      let candidates: Doc<'issues'>[];
+      if (resolvedProjectId && statusList.length > 0) {
+         candidates = (
+            await Promise.all(
+               statusList.map((status) =>
+                  ctx.db
+                     .query('issues')
+                     .withIndex('by_project_status', (q) =>
+                        q.eq('projectId', resolvedProjectId).eq('status', status)
+                     )
+                     .collect()
+               )
+            )
+         ).flat();
+      } else if (resolvedProjectId && (updatedAfter !== undefined || updatedBefore !== undefined)) {
+         candidates = await ctx.db
+            .query('issues')
+            .withIndex('by_project_updatedAt', (q) => {
+               const scoped = q.eq('projectId', resolvedProjectId);
+               if (updatedAfter !== undefined && updatedBefore !== undefined) {
+                  return scoped.gt('updatedAt', updatedAfter).lt('updatedAt', updatedBefore);
+               }
+               if (updatedAfter !== undefined) return scoped.gt('updatedAt', updatedAfter);
+               return scoped.lt('updatedAt', updatedBefore!);
+            })
+            .collect();
+      } else if (statusList.length > 0) {
+         candidates = (
+            await Promise.all(
+               statusList.map((status) =>
+                  ctx.db
+                     .query('issues')
+                     .withIndex('by_status', (q) => q.eq('status', status))
+                     .collect()
+               )
+            )
+         ).flat();
+      } else if (updatedAfter !== undefined || updatedBefore !== undefined) {
+         candidates = await ctx.db
+            .query('issues')
+            .withIndex('by_updatedAt', (q) => {
+               if (updatedAfter !== undefined && updatedBefore !== undefined) {
+                  return q.gt('updatedAt', updatedAfter).lt('updatedAt', updatedBefore);
+               }
+               if (updatedAfter !== undefined) return q.gt('updatedAt', updatedAfter);
+               return q.lt('updatedAt', updatedBefore!);
+            })
+            .collect();
+      } else if (resolvedProjectId) {
+         candidates = await ctx.db
+            .query('issues')
+            .withIndex('by_project', (q) => q.eq('projectId', resolvedProjectId))
+            .collect();
+      } else {
+         candidates = await ctx.db.query('issues').withIndex('by_rank').collect();
+      }
       const matches = candidates
          .filter(
             (issue) =>
@@ -927,39 +1274,47 @@ export const search = query({
 export const globalSearch = query({
    args: { query: v.string() },
    handler: async (ctx, { query: rawQuery }) => {
-      const query = rawQuery.trim().toLowerCase();
-      if (!query) return { issues: [], projects: [] };
+      const trimmed = rawQuery.trim();
+      const queryLower = trimmed.toLowerCase();
+      if (!queryLower) return { issues: [], projects: [] };
 
-      const [issues, projects] = await Promise.all([
-         ctx.db.query('issues').collect(),
+      const [byIdentifier, byTitle, projects] = await Promise.all([
+         ctx.db
+            .query('issues')
+            .withIndex('by_identifier', (q) => q.eq('identifier', trimmed.toUpperCase()))
+            .unique(),
+         ctx.db
+            .query('issues')
+            .withSearchIndex('search_title', (q) => q.search('title', trimmed))
+            .take(12),
          ctx.db.query('projects').collect(),
       ]);
       const projectById = new Map(projects.map((project) => [project._id, project]));
+      const seen = new Set<Id<'issues'>>();
+      const matchedIssues: Doc<'issues'>[] = [];
+      for (const issue of [byIdentifier, ...byTitle]) {
+         if (!issue || seen.has(issue._id)) continue;
+         seen.add(issue._id);
+         matchedIssues.push(issue);
+      }
 
       return {
-         issues: issues
-            .filter(
-               (issue) =>
-                  issue.identifier.toLowerCase().includes(query) ||
-                  issue.title.toLowerCase().includes(query)
-            )
-            .slice(0, 12)
-            .map((issue) => {
-               const project = issue.projectId ? projectById.get(issue.projectId) : undefined;
-               return {
-                  id: issue._id,
-                  identifier: issue.identifier,
-                  title: issue.title,
-                  project: project
-                     ? { id: project._id, name: project.name, slug: project.slug }
-                     : null,
-               };
-            }),
+         issues: matchedIssues.slice(0, 12).map((issue) => {
+            const project = issue.projectId ? projectById.get(issue.projectId) : undefined;
+            return {
+               id: issue._id,
+               identifier: issue.identifier,
+               title: issue.title,
+               project: project
+                  ? { id: project._id, name: project.name, slug: project.slug }
+                  : null,
+            };
+         }),
          projects: projects
             .filter(
                (project) =>
-                  project.name.toLowerCase().includes(query) ||
-                  project.key.toLowerCase().includes(query)
+                  project.name.toLowerCase().includes(queryLower) ||
+                  project.key.toLowerCase().includes(queryLower)
             )
             .slice(0, 8)
             .map((project) => ({
@@ -1116,7 +1471,7 @@ export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInpu
    const numbers = await prepareIssueNumbers(ctx, project?.key ?? 'TRI');
    const { identifier, projectIssueNumber } = await numbers.nextIdentifier();
    if (!(await getStatusOption(ctx, input.status))) {
-      throw new Error(`Unknown issue status: ${input.status}.`);
+      throw await unknownStatusError(ctx, input.status);
    }
    const now = Date.now();
    const issueId = await ctx.db.insert('issues', {
@@ -1216,7 +1571,7 @@ export const createWithSubissues = mutation({
       ]);
       const { identifier, projectIssueNumber } = await numbers.nextIdentifier();
       if (!(await getStatusOption(ctx, input.status))) {
-         throw new Error(`Unknown issue status: ${input.status}.`);
+         throw await unknownStatusError(ctx, input.status);
       }
       const now = Date.now();
       const issueId = await ctx.db.insert('issues', {
@@ -1748,12 +2103,14 @@ export const addComment = mutation({
 export const activityAfterTriage = query({
    args: { issueId: v.string(), triageNoteId: v.string() },
    handler: async (ctx, { issueId, triageNoteId }) => {
-      const id = issueId as Id<'issues'>;
+      const resolved = await resolveIssueDoc(ctx, issueId);
+      if (!resolved) throw new Error('Issue not found.');
+      const id = resolved._id;
       const note = await ctx.db.get(triageNoteId as Id<'issueComments'>);
       if (!note || note.issueId !== id || note.kind !== 'triage-note') {
          throw new Error('Triage note not found for this issue.');
       }
-      const [comments, artifacts, issue] = await Promise.all([
+      const [comments, artifacts] = await Promise.all([
          ctx.db
             .query('issueComments')
             .withIndex('by_issue_createdAt', (q) =>
@@ -1766,9 +2123,8 @@ export const activityAfterTriage = query({
                q.eq('issueId', id).gte('createdAt', note.createdAt)
             )
             .collect(),
-         ctx.db.get(id),
       ]);
-      if (!issue) throw new Error('Issue not found.');
+      const issue = resolved;
       const laterComments = comments.filter(
          (comment) => comment._creationTime > note._creationTime
       );
