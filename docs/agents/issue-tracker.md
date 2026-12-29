@@ -14,6 +14,7 @@ Issue, project, area, and document tools accept human-readable identifiers (`TRI
   close with a durable resolution, archive, and organize as subissues.
 - Authorship: writes to issues and documents carry `source` with your agent, model, effort, and T3 Code thread. A hook fills it in Claude Code and Codex; if a call fails for lack of it, repeat it with your real data.
 - Writing documents: the title names the subject, and the body is an article that starts with its content. Triangle already records and shows the author, model, thread, and dates, so leave them out of both. Drop what only made sense in the chat: greetings, setup status, and offers of next steps.
+- Charts: pass the HTML of each chart in `charts` and place it with `![What it shows](chart:name)`. Use the T3 Code theme variables (`--chart-1`, `--foreground`, `--border`) and no external files. Say in the text what the chart shows, because other agents read only the text. A name is final; a corrected chart takes a new one.
 - Reviewing documents: give your opinion with `triangle_comment_document` instead of editing someone else's text, answer with `replyTo`, and read who changed what with `triangle_get_history`.
 - Collaboration: add comments or typed triage notes, detect activity after a triage note,
   and link research, prototype, document, or other artifacts.

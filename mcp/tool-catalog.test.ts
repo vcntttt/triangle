@@ -56,8 +56,8 @@ test('tools/list keeps all 59 direct tools while stripping JSON Schema noise', a
       assert.ok(!json.includes('02-29'), 'tools/list should not contain Zod v4 datetime regex');
       assert.ok(!json.includes('"execution":'), 'tools/list should omit SDK execution boilerplate');
       assert.ok(
-         json.length < 23800,
-         `Expected compact 59-tool schema payload (< 23800 chars), got ${json.length}`
+         json.length < 24100,
+         `Expected compact 59-tool schema payload (< 24100 chars), got ${json.length}`
       );
    } finally {
       await close();

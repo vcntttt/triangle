@@ -15,6 +15,8 @@ import type { ElementType, ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { Token, Tokens } from 'marked';
 import { Copy, Hash } from 'lucide-react';
+import { DocumentChart } from '@/components/common/documents/document-chart';
+import { chartNameFromHref } from '@/lib/document-charts';
 import { findLinkedDocument, resolveHref, type DocumentLinks } from '@/lib/document-links';
 import { copyIssueText } from '@/lib/issue-clipboard';
 import { getHeadingId, parseMarkdown, plainText } from '@/lib/markdown-outline';
@@ -62,6 +64,7 @@ interface RenderOptions {
    variant: 'compact' | 'document' | 'comment';
    baseUrl?: string;
    documentLinks?: DocumentLinks;
+   documentId?: string;
 }
 
 const linkClassName = 'text-primary underline underline-offset-2 dark:text-foreground';
@@ -126,7 +129,20 @@ function renderInline(tokens: Token[] | undefined, options: RenderOptions): Reac
                   {renderInline(token.tokens, options)}
                </MarkdownLink>
             );
-         case 'image':
+         case 'image': {
+            const chart = chartNameFromHref(token.href);
+            if (chart) {
+               return options.documentId ? (
+                  <DocumentChart
+                     key={index}
+                     documentId={options.documentId}
+                     name={chart}
+                     title={token.text}
+                  />
+               ) : (
+                  token.text
+               );
+            }
             return (
                <img
                   key={index}
@@ -138,6 +154,7 @@ function renderInline(tokens: Token[] | undefined, options: RenderOptions): Reac
                   className="inline-block h-auto max-w-full rounded-md"
                />
             );
+         }
          case 'html':
             if (/^<br\s*\/?>$/i.test(token.text)) return <br key={index} />;
             return token.text.startsWith('<!--') ? null : token.text;
@@ -399,17 +416,19 @@ function renderBlocks(
 // `variant="comment"` is smaller, keeps the line breaks of a message, and gives its headings no id
 // because they would answer to the outline of the document they comment on.
 // `baseUrl` is where the text lives, so its relative links keep working, and `documentLinks` the
-// files that open in Triangle instead.
+// files that open in Triangle instead. `documentId` is the document whose charts the text places.
 export function MarkdownContent({
    content,
    variant = 'compact',
    baseUrl,
    documentLinks,
+   documentId,
 }: {
    content: string;
    variant?: 'compact' | 'document' | 'comment';
    baseUrl?: string;
    documentLinks?: DocumentLinks;
+   documentId?: string;
 }) {
    const tokens = useMemo(() => parseMarkdown(content), [content]);
    // In a document the first level used goes right below the page title, whichever it is.
@@ -427,7 +446,7 @@ export function MarkdownContent({
                : 'space-y-5 text-[15px] leading-7'
          )}
       >
-         {renderBlocks(tokens, { variant, baseUrl, documentLinks }, { levelShift })}
+         {renderBlocks(tokens, { variant, baseUrl, documentLinks, documentId }, { levelShift })}
       </div>
    );
 }

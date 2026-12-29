@@ -372,6 +372,13 @@ export default defineSchema({
    })
       .index('by_document', ['documentId'])
       .searchIndex('search_body', { searchField: 'body' }),
+   // Self-contained HTML that the body places with `chart:name`. Never rewritten: older versions of
+   // the text keep pointing at it.
+   documentCharts: defineTable({
+      documentId: v.id('documents'),
+      name: v.string(),
+      html: v.string(),
+   }).index('by_document_name', ['documentId', 'name']),
    documentComments: defineTable({
       documentId: v.id('documents'),
       body: v.string(),

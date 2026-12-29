@@ -18,10 +18,12 @@ export interface DocumentDraft {
 // Saves on demand instead of while typing: agents edit these documents too, and `onSave` rejects
 // a version that is no longer current. The draft stays on screen when that happens.
 export function DocumentEditor({
+   documentId,
    initial,
    onSave,
    onCancel,
 }: {
+   documentId?: string;
    initial: DocumentDraft;
    onSave: (draft: DocumentDraft) => Promise<void>;
    onCancel: () => void;
@@ -77,7 +79,7 @@ export function DocumentEditor({
          />
          {isPreviewing ? (
             <div className="min-h-[50vh]">
-               <MarkdownContent content={draft.body} variant="document" />
+               <MarkdownContent content={draft.body} variant="document" documentId={documentId} />
             </div>
          ) : (
             <Textarea

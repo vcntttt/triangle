@@ -1,4 +1,5 @@
 import { v } from 'convex/values';
+import { assertValidChart } from '../lib/document-charts';
 import { MAX_DOCUMENT_BYTES } from '../lib/document-markdown';
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
@@ -72,8 +73,31 @@ export async function saveDocumentContent(
    else await ctx.db.insert('documentContents', { documentId, body });
 }
 
+export async function getDocumentChart(ctx: QueryCtx, documentId: Id<'documents'>, name: string) {
+   return ctx.db
+      .query('documentCharts')
+      .withIndex('by_document_name', (q) => q.eq('documentId', documentId).eq('name', name))
+      .unique();
+}
+
+export async function addDocumentCharts(
+   ctx: MutationCtx,
+   documentId: Id<'documents'>,
+   charts: { name: string; html: string }[],
+   body: string
+) {
+   for (const { name, html } of charts) {
+      assertValidChart({ name, html }, body);
+      const existing = await getDocumentChart(ctx, documentId, name);
+      if (!existing) await ctx.db.insert('documentCharts', { documentId, name, html });
+      else if (existing.html !== html) {
+         throw new Error(`This document already has a chart named "${name}". Use a new name.`);
+      }
+   }
+}
+
 export async function removeDocumentCompletely(ctx: MutationCtx, documentId: Id<'documents'>) {
-   const [content, links, comments] = await Promise.all([
+   const [content, links, comments, charts] = await Promise.all([
       getDocumentContent(ctx, documentId),
       ctx.db
          .query('documentIssues')
@@ -83,10 +107,15 @@ export async function removeDocumentCompletely(ctx: MutationCtx, documentId: Id<
          .query('documentComments')
          .withIndex('by_document_createdAt', (q) => q.eq('documentId', documentId))
          .collect(),
+      ctx.db
+         .query('documentCharts')
+         .withIndex('by_document_name', (q) => q.eq('documentId', documentId))
+         .collect(),
    ]);
    await Promise.all([
       ...links.map((link) => ctx.db.delete(link._id)),
       ...comments.map((comment) => ctx.db.delete(comment._id)),
+      ...charts.map((chart) => ctx.db.delete(chart._id)),
       removeVersions(ctx, { documentId }),
       ...(content ? [ctx.db.delete(content._id)] : []),
       ctx.db.delete(documentId),

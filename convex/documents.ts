@@ -5,7 +5,9 @@ import { query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { mutation } from './authorship';
 import { documentComment, documentRevision, listDocumentComments } from './comments';
 import {
+   addDocumentCharts,
    documentSummary,
+   getDocumentChart,
    getDocumentContent,
    preloadDocumentProjects,
    removeDocumentCompletely,
@@ -20,6 +22,8 @@ import {
    summarizeVersion,
    versionSummary,
 } from './textVersions';
+
+const chartInput = v.object({ name: v.string(), html: v.string() });
 
 const MAX_LISTED = 500;
 const MAX_FOUND = 20;
@@ -228,6 +232,15 @@ export const get = query({
    },
 });
 
+export const chart = query({
+   args: { documentId: v.string(), name: v.string() },
+   returns: v.union(v.string(), v.null()),
+   handler: async (ctx, { documentId, name }) => {
+      const document = await findDocument(ctx, documentId);
+      return document && ((await getDocumentChart(ctx, document._id, name))?.html ?? null);
+   },
+});
+
 // `issue` links the new document in the same transaction, by id or identifier.
 export const create = mutation({
    args: {
@@ -235,6 +248,7 @@ export const create = mutation({
       body: v.string(),
       projectId: v.optional(v.union(v.string(), v.null())),
       issue: v.optional(v.string()),
+      charts: v.optional(v.array(chartInput)),
    },
    returns: v.id('documents'),
    handler: async (ctx, input) => {
@@ -250,6 +264,7 @@ export const create = mutation({
       });
       await saveDocumentContent(ctx, documentId, body);
       await recordVersion(ctx, { documentId }, { next: { title, body }, now });
+      if (input.charts) await addDocumentCharts(ctx, documentId, input.charts, body);
       if (input.issue) await linkIssue(ctx, documentId, input.issue);
       return documentId;
    },
@@ -264,6 +279,7 @@ export const update = mutation({
       body: v.optional(v.string()),
       projectId: v.optional(v.union(v.string(), v.null())),
       expectedUpdatedAt: v.optional(v.number()),
+      charts: v.optional(v.array(chartInput)),
    },
    returns: v.null(),
    handler: async (ctx, input) => {
@@ -296,6 +312,10 @@ export const update = mutation({
          updatedAt: now,
       });
       if (nextBody !== undefined) await saveDocumentContent(ctx, document._id, nextBody);
+      if (input.charts) {
+         const body = (await getDocumentContent(ctx, document._id))?.body ?? '';
+         await addDocumentCharts(ctx, document._id, input.charts, body);
+      }
       return null;
    },
 });

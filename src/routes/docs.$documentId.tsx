@@ -45,6 +45,7 @@ function DocumentPage() {
             header={<DocumentHeader project={editing.project} title={editing.title} />}
          >
             <DocumentEditor
+               documentId={documentId}
                initial={editing}
                onCancel={() => setEditing(null)}
                onSave={async ({ title, body }) => {

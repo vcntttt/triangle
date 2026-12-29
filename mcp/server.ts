@@ -986,11 +986,17 @@ export function createTriangleMcpServer(
                .string()
                .optional()
                .describe('Markdown; starts with the content, no title or date.'),
+            charts: z
+               .array(z.object({ name: z.string(), html: z.string() }))
+               .optional()
+               .describe(
+                  'Self-contained HTML (theme CSS variables, no network) shown where body says ![what it shows](chart:name). Include charts you made in the chat.'
+               ),
             projectId: z.string().nullable().optional(),
             expectedUpdatedAt: z.number().optional(),
          },
       },
-      ({ documentId, title, body, projectId, expectedUpdatedAt, source }) =>
+      ({ documentId, title, body, charts, projectId, expectedUpdatedAt, source }) =>
          run(async () => {
             let savedId = documentId;
             if (!savedId) {
@@ -1000,6 +1006,7 @@ export function createTriangleMcpServer(
                savedId = await convex.mutation(api.documents.create, {
                   title,
                   body,
+                  charts,
                   projectId,
                   source,
                });
@@ -1013,6 +1020,7 @@ export function createTriangleMcpServer(
                   documentId: savedId,
                   title,
                   body,
+                  charts,
                   projectId,
                   expectedUpdatedAt,
                   source,

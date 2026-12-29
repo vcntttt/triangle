@@ -228,6 +228,7 @@ export function DocumentView({
                      variant="document"
                      baseUrl={document.url ?? undefined}
                      documentLinks={documentLinks}
+                     documentId={document.id}
                   />
                ) : (
                   <p className="text-sm text-muted-foreground">This document is empty.</p>

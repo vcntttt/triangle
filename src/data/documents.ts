@@ -14,6 +14,10 @@ export function documentQuery(documentId: string) {
    return convexQuery(api.documents.get, { documentId });
 }
 
+export function documentChartQuery(documentId: string, name: string) {
+   return convexQuery(api.documents.chart, { documentId, name });
+}
+
 export function projectRepositoryQuery(projectId: string) {
    return convexQuery(api.repositories.forProject, { projectId });
 }

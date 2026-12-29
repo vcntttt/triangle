@@ -50,6 +50,8 @@ export const Route = createRootRouteWithContext<RouterContext>()({
    head: () => ({
       meta: [
          { charSet: 'utf-8' },
+         // Charts are the only frames, and they come inline: one that tries to leave stays blank.
+         { httpEquiv: 'Content-Security-Policy', content: "frame-src 'none'" },
          {
             name: 'viewport',
             content: 'width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover',

@@ -129,3 +129,10 @@ test('counts the lines a version changed', () => {
    assert.deepEqual(countChangedLines('a\nb', 'a\nc\nd'), { added: 2, removed: 1 });
    assert.deepEqual(countChangedLines('a', 'a'), { added: 0, removed: 0 });
 });
+
+test('a chart is only text outside its document', () => {
+   const html = render('![Clics por semana](chart:clics)\n\n![Foto](https://example.com/a.png)');
+   assert.match(html, /Clics por semana/);
+   assert.doesNotMatch(html, /chart:clics/);
+   assert.match(html, /<img src="https:\/\/example\.com\/a\.png"/);
+});
