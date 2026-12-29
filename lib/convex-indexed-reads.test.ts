@@ -252,6 +252,10 @@ function buildInstrumentedDb(scale = 10) {
                            rows = rows.filter((row) => row[field] === value);
                            return builder;
                         },
+                        lte(field: string, value: number) {
+                           rows = rows.filter((row) => row[field] <= value);
+                           return builder;
+                        },
                      };
                      range(builder);
                   }
@@ -269,6 +273,9 @@ function buildInstrumentedDb(scale = 10) {
                   const slice = rows.slice(0, count);
                   for (const row of slice) record(table, row);
                   return slice;
+               },
+               async first() {
+                  return (await q.take(1))[0] ?? null;
                },
                async unique() {
                   const first = rows[0] ?? null;

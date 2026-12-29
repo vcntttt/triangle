@@ -92,7 +92,7 @@ function excerptAround(body: string, search: string) {
 // Triangle documents come first by recency; repository documents follow by path.
 export const list = query({
    args: { projectId: v.optional(v.string()) },
-   returns: v.array(documentSummary),
+   returns: v.array(documentSummary.extend({ origin: v.union(versionSummary, v.null()) })),
    handler: async (ctx, args) => {
       let projectId: Id<'projects'> | undefined;
       if (args.projectId) {
@@ -124,7 +124,17 @@ export const list = query({
       );
       const combined = [...written, ...byPath];
       const projectCache = await preloadDocumentProjects(ctx, combined);
-      return Promise.all(combined.map((item) => summarizeDocument(ctx, item, projectCache)));
+      return Promise.all(
+         combined.map(async (item) => {
+            const [summary, origin] = await Promise.all([
+               summarizeDocument(ctx, item, projectCache),
+               item.source === 'triangle'
+                  ? originalVersion(ctx, { documentId: item._id }, item.createdAt)
+                  : null,
+            ]);
+            return { ...summary, origin: origin && summarizeVersion(origin) };
+         })
+      );
    },
 });
 

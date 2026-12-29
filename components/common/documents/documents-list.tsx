@@ -33,7 +33,7 @@ function DocumentRow({
    showProject,
    excerpt,
 }: {
-   document: DocumentItem;
+   document: Omit<DocumentItem, 'origin'>;
    showProject: boolean;
    excerpt?: string;
 }) {

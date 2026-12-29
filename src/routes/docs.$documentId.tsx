@@ -2,8 +2,14 @@ import { useState } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { DocumentEditor } from '@/components/common/documents/document-editor';
-import { DocumentActions, DocumentView } from '@/components/common/documents/document-view';
-import { initialPanelState } from '@/components/common/documents/document-panel';
+import {
+   DocumentActions,
+   DocumentView,
+   useDocumentText,
+   type DocumentDetail,
+} from '@/components/common/documents/document-view';
+import { initialPanelState, type PanelState } from '@/components/common/documents/document-panel';
+import { DocumentOutlineMenu } from '@/components/common/projects/document-outline';
 import { DocumentHeader } from '@/components/layout/headers/document-header';
 import MainLayout from '@/components/layout/main-layout';
 import { Button } from '@/components/ui/button';
@@ -72,24 +78,54 @@ function DocumentPage() {
    }
 
    return (
+      <ReadingPage
+         document={document}
+         onEdit={() => setEditing(document)}
+         panel={panel}
+         onPanelChange={setPanel}
+      />
+   );
+}
+
+function ReadingPage({
+   document,
+   onEdit,
+   panel,
+   onPanelChange,
+}: {
+   document: DocumentDetail;
+   onEdit: () => void;
+   panel: PanelState;
+   onPanelChange: (panel: PanelState) => void;
+}) {
+   const text = useDocumentText(document);
+   return (
       <MainLayout
          headersNumber={1}
          header={
             <DocumentHeader
                project={document.project}
                title={document.title}
+               outline={
+                  text.headings.length > 1 ? (
+                     <DocumentOutlineMenu
+                        headings={text.headings}
+                        className={panel.isShownBeside ? '@4xl/main:hidden' : undefined}
+                     />
+                  ) : null
+               }
                actions={
                   <DocumentActions
                      document={document}
-                     onEdit={() => setEditing(document)}
+                     onEdit={onEdit}
                      panel={panel}
-                     onPanelChange={setPanel}
+                     onPanelChange={onPanelChange}
                   />
                }
             />
          }
       >
-         <DocumentView document={document} panel={panel} onPanelChange={setPanel} />
+         <DocumentView document={document} text={text} panel={panel} />
       </MainLayout>
    );
 }

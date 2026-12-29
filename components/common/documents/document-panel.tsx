@@ -59,12 +59,10 @@ export function DocumentPanel({
    document,
    headings,
    state,
-   onChange,
 }: {
    document: DocumentDetail;
    headings: MarkdownHeading[];
    state: PanelState;
-   onChange: (state: PanelState) => void;
 }) {
    const { updateDocument } = useDocumentCommands();
    const { addDocumentComment } = useCommentCommands();
@@ -78,16 +76,16 @@ export function DocumentPanel({
             state.isShownBeside ? '@4xl/main:flex' : '@4xl/main:hidden'
          )}
       >
+         {/* The outline gives way first, down to half the panel; then history and comments scroll. */}
          {headings.length > 1 ? (
-            <div className="flex max-h-[46%] shrink-0 flex-col px-3 pt-4">
-               <DocumentOutline
-                  headings={headings}
-                  trackUrl
-                  onNavigate={() => onChange({ ...state, isShownOver: false })}
-               />
+            <div
+               className="hidden shrink-[9999] flex-col px-3 pt-4 @4xl/main:flex"
+               style={{ minHeight: `min(50%, ${headings.length * 1.75 + 4.5}rem)` }}
+            >
+               <DocumentOutline headings={headings} trackUrl />
             </div>
          ) : null}
-         <div className="min-h-0 flex-1 space-y-7 overflow-y-auto overscroll-contain px-3 pt-5 pb-8">
+         <div className="min-h-0 flex-auto space-y-7 overflow-y-auto overscroll-contain px-3 pt-4 pb-6">
             <section>
                <h2 className="px-2 pb-1.5 text-xs font-medium text-muted-foreground">History</h2>
                {document.source === 'triangle' ? (

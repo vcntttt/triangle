@@ -63,3 +63,21 @@ export function extractMarkdownHeadings(markdown: string): MarkdownHeading[] {
       return [{ id: getHeadingId(text, occurrences), text, level: token.depth as number }];
    });
 }
+
+export interface OutlineSection {
+   id: string;
+   number: string | null;
+   title: string;
+}
+
+// What an outline lists: the main sections, or their subsections when there is only one. The
+// number a heading opens with («3. Costos») goes apart.
+export function outlineSections(headings: MarkdownHeading[]): OutlineSection[] {
+   const topLevel = Math.min(...headings.map(({ level }) => level));
+   const main = headings.filter(({ level }) => level === topLevel);
+   const shown = main.length > 1 ? main : headings.filter(({ level }) => level <= topLevel + 1);
+   return shown.map(({ id, text }) => {
+      const [, number, title] = text.match(/^(\d{1,3})[.)]\s+(.+)$/) ?? [];
+      return { id, number: number ?? null, title: title ?? text };
+   });
+}

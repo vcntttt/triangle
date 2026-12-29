@@ -4,15 +4,19 @@ import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { ChevronRight } from 'lucide-react';
 import { SidebarTrigger } from '@/components/ui/sidebar';
+import { cn } from '@/lib/utils';
 
 // Leads back to where the document is listed: its project's Docs tab, or the workspace.
 export function DocumentHeader({
    project,
    title,
+   outline,
    actions,
 }: {
    project?: { name: string; slug: string } | null;
    title?: string;
+   // Takes the place of the title where both do not fit.
+   outline?: ReactNode;
    actions?: ReactNode;
 }) {
    const linkClassName = 'shrink-0 text-muted-foreground hover:text-foreground';
@@ -24,7 +28,12 @@ export function DocumentHeader({
             {!title ? (
                <h1 className="font-medium">Docs</h1>
             ) : (
-               <>
+               <div
+                  className={cn(
+                     'min-w-0 items-center gap-1.5',
+                     outline ? 'hidden @2xl/main:flex' : 'flex'
+                  )}
+               >
                   {project ? (
                      <Link
                         to="/projects/$projectSlug"
@@ -41,8 +50,9 @@ export function DocumentHeader({
                   )}
                   <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
                   <span className="truncate font-medium">{title}</span>
-               </>
+               </div>
             )}
+            {outline}
          </div>
          {actions}
       </div>

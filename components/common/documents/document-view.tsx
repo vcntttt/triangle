@@ -113,14 +113,28 @@ export function DocumentActions({
    );
 }
 
+// The text of a document as it is read, and its headings.
+export function useDocumentText({ body: source, source: kind, title }: DocumentDetail) {
+   return useMemo(() => {
+      let body = source;
+      // A repository file carries its title as a heading, which the page already shows.
+      if (kind === 'repository') {
+         const text = stripFrontMatter(source);
+         const leading = splitLeadingTitle(text);
+         body = leading.title === title ? leading.body : text;
+      }
+      return { body, headings: extractMarkdownHeadings(body) };
+   }, [source, kind, title]);
+}
+
 export function DocumentView({
    document,
+   text: { body, headings },
    panel,
-   onPanelChange,
 }: {
    document: DocumentDetail;
+   text: ReturnType<typeof useDocumentText>;
    panel: PanelState;
-   onPanelChange: (panel: PanelState) => void;
 }) {
    const { updateDocument, setDocumentIssueLink } = useDocumentCommands();
    const { origin } = document;
@@ -130,14 +144,6 @@ export function DocumentView({
    });
    const documentLinks = useMemo(() => indexDocumentLinks(siblings), [siblings]);
    const projects = useProjectOptions();
-   // A repository file carries its title as a heading, which the page already shows.
-   const body = useMemo(() => {
-      if (document.source === 'triangle') return document.body;
-      const text = stripFrontMatter(document.body);
-      const leading = splitLeadingTitle(text);
-      return leading.title === document.title ? leading.body : text;
-   }, [document.body, document.source, document.title]);
-   const headings = useMemo(() => extractMarkdownHeadings(body), [body]);
 
    const run = async (action: Promise<unknown>) => {
       try {
@@ -230,7 +236,6 @@ export function DocumentView({
             document={document}
             headings={headings}
             state={panel}
-            onChange={onPanelChange}
          />
       </div>
    );

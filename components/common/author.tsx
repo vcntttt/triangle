@@ -74,20 +74,20 @@ function Effort({ effort }: { effort: string }) {
 
 const signatureClassName = 'inline-flex max-w-full min-w-0 items-center gap-1.5 font-medium';
 
-// Who wrote something, in one line. An agent signs with its model, and opens where it came from.
-export function AuthorSignature({
-   actorId,
-   source,
-   createdAt,
-   className,
-}: {
+interface Author {
    actorId: string;
    source: AgentSource | null;
-   createdAt: string | number;
+}
+
+// Who wrote something, to place inside a link. An agent signs with its model.
+export function AuthorLabel({
+   actorId,
+   source,
+   className,
+}: Author & {
    className?: string;
 }) {
    const viewer = useViewerUser();
-
    if (isViewer(actorId, viewer)) {
       return (
          <span className={cn(signatureClassName, className)}>
@@ -99,17 +99,31 @@ export function AuthorSignature({
          </span>
       );
    }
-
    const agent = resolveAgent(actorId);
-   if (!source) {
-      return (
-         <span className={cn(signatureClassName, className)}>
-            <AgentLogo vendor={agent.vendor} />
-            <span className="truncate">{agent.name}</span>
-         </span>
-      );
+   return (
+      <span className={cn(signatureClassName, className)}>
+         <AgentLogo vendor={source ? modelVendor(source.model) : agent.vendor} />
+         <span className="truncate">{source ? modelName(source.model) : agent.name}</span>
+      </span>
+   );
+}
+
+// The same, opening the model, the reasoning and the thread it came from.
+export function AuthorSignature({
+   actorId,
+   source,
+   createdAt,
+   className,
+}: Author & {
+   createdAt: string | number;
+   className?: string;
+}) {
+   const viewer = useViewerUser();
+   if (!source || isViewer(actorId, viewer)) {
+      return <AuthorLabel actorId={actorId} source={source} className={className} />;
    }
 
+   const agent = resolveAgent(actorId);
    const vendor = modelVendor(source.model);
    const url = threadUrl(source.thread);
    const threadTitle = source.threadTitle ?? 'Open thread';
