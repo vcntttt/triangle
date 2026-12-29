@@ -1,4 +1,5 @@
 import { v } from 'convex/values';
+import { dropRepeatedTitle } from '../lib/document-markdown';
 import type { Id } from './_generated/dataModel';
 import { query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { mutation } from './authorship';
@@ -239,6 +240,7 @@ export const create = mutation({
    handler: async (ctx, input) => {
       const now = Date.now();
       const title = normalizeTitle(input.title);
+      const body = dropRepeatedTitle(title, input.body);
       const documentId = await ctx.db.insert('documents', {
          title,
          source: 'triangle',
@@ -246,8 +248,8 @@ export const create = mutation({
          createdAt: now,
          updatedAt: now,
       });
-      await saveDocumentContent(ctx, documentId, input.body);
-      await recordVersion(ctx, { documentId }, { next: { title, body: input.body }, now });
+      await saveDocumentContent(ctx, documentId, body);
+      await recordVersion(ctx, { documentId }, { next: { title, body }, now });
       if (input.issue) await linkIssue(ctx, documentId, input.issue);
       return documentId;
    },
@@ -271,6 +273,9 @@ export const update = mutation({
       }
       const now = Date.now();
       const title = input.title === undefined ? document.title : normalizeTitle(input.title);
+      // The editor saves while the user types, so only the text of an agent is cleaned.
+      const nextBody =
+         ctx.source && input.body !== undefined ? dropRepeatedTitle(title, input.body) : input.body;
       if (input.title !== undefined || input.body !== undefined) {
          const body = (await getDocumentContent(ctx, document._id))?.body ?? '';
          await recordVersion(
@@ -278,7 +283,7 @@ export const update = mutation({
             { documentId: document._id },
             {
                previous: { title: document.title, body, writtenAt: document.updatedAt },
-               next: { title, body: input.body ?? body },
+               next: { title, body: nextBody ?? body },
                now,
             }
          );
@@ -290,7 +295,7 @@ export const update = mutation({
             : {}),
          updatedAt: now,
       });
-      if (input.body !== undefined) await saveDocumentContent(ctx, document._id, input.body);
+      if (nextBody !== undefined) await saveDocumentContent(ctx, document._id, nextBody);
       return null;
    },
 });

@@ -10,6 +10,12 @@ export function splitLeadingTitle(markdown: string): { title: string | null; bod
    return { title: plainHeading(match[1]), body: markdown.slice(match[0].length).trimStart() };
 }
 
+// Agents often open the text with its title, which the page already shows above it.
+export function dropRepeatedTitle(title: string, body: string) {
+   const leading = splitLeadingTitle(body);
+   return leading.title === plainHeading(title) ? leading.body : body;
+}
+
 export function toMarkdownFile(title: string, body: string) {
    return `# ${title}\n\n${body.trim()}\n`;
 }

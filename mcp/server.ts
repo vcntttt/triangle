@@ -974,11 +974,18 @@ export function createTriangleMcpServer(
       'triangle_save_document',
       {
          description:
-            'Create (omit documentId) or edit a document; body replaces full text and needs expectedUpdatedAt. Returns one line.',
+            'Create (omit documentId) or edit a document; body replaces full text and needs expectedUpdatedAt. Write an article, not a chat reply. Returns one line.',
          inputSchema: {
             documentId: z.string().min(1).optional(),
-            title: z.string().min(1).optional(),
-            body: z.string().optional().describe('Markdown'),
+            title: z
+               .string()
+               .min(1)
+               .optional()
+               .describe('Subject only; author and date are recorded.'),
+            body: z
+               .string()
+               .optional()
+               .describe('Markdown; starts with the content, no title or date.'),
             projectId: z.string().nullable().optional(),
             expectedUpdatedAt: z.number().optional(),
          },
