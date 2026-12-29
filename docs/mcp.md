@@ -23,7 +23,7 @@ Triangle includes a remote MCP server at `https://triangle.tailf8b14c.ts.net/mcp
   areas.
 - Project options: create, edit, delete, and reorder statuses, priorities, and attentions,
   including each attention's update cadence.
-- Experiments: list, create, edit, change status, and promote to an issue.
+- Experiments: list, create, edit, change status, promote to an issue, and delete.
 - Issue automations: list, create, edit, enable, disable, and delete.
 - Views: read and change the display and filter preferences of issues and projects, pinned
   projects, and the sidebar. Saved views no longer exist; these preferences are the views.

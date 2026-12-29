@@ -16,15 +16,21 @@ export const Route = createFileRoute('/experiments')({
 function ExperimentsPage() {
    const { data: experiments } = useSuspenseQuery(experimentsPageQuery());
    const [isCreating, setIsCreating] = useState(false);
+   const [query, setQuery] = useState('');
 
    return (
       <MainLayout
          headersNumber={1}
          header={
-            <ExperimentsHeader count={experiments.length} onCreate={() => setIsCreating(true)} />
+            <ExperimentsHeader
+               count={experiments.length}
+               query={query}
+               onQueryChange={setQuery}
+               onCreate={() => setIsCreating(true)}
+            />
          }
       >
-         <ExperimentsBoard experiments={experiments} />
+         <ExperimentsBoard experiments={experiments} query={query} />
          <ExperimentDialog open={isCreating} onOpenChange={setIsCreating} />
       </MainLayout>
    );
