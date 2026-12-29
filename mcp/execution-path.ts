@@ -1,3 +1,23 @@
+export interface ExecutionPathComment {
+   authorId: string;
+   kind: string;
+   body: string;
+   createdAt: string;
+}
+
+export interface ExecutionPathArtifact {
+   kind: string;
+   title: string;
+   url: string;
+   description: string | null;
+}
+
+export interface ExecutionPathDocument {
+   id: string;
+   title: string;
+   path: string | null;
+}
+
 export interface ExecutionPathIssue {
    id: string;
    identifier: string;
@@ -8,6 +28,8 @@ export interface ExecutionPathIssue {
    assigneeId: string | null;
    estimatedHours: string | null;
    dueDate: string | null;
+   humanAction?: string | null;
+   resolution?: string | null;
    project: { id: string; name: string; slug: string } | null;
    area: { id: string; name: string } | null;
    labels: Array<{ id: string; name: string }>;
@@ -15,6 +37,9 @@ export interface ExecutionPathIssue {
    subissues: Array<{ id: string; identifier: string; title: string; status: string }>;
    blockedBy: Array<{ id: string; identifier: string; title: string; status: string }>;
    blocks: Array<{ id: string; identifier: string; title: string; status: string }>;
+   comments?: ExecutionPathComment[];
+   artifacts?: ExecutionPathArtifact[];
+   documents?: ExecutionPathDocument[];
 }
 
 interface StatusOption {
@@ -115,11 +140,16 @@ export function createExecutionPath(
          assigneeId: issue.assigneeId,
          estimatedHours: issue.estimatedHours,
          dueDate: issue.dueDate,
+         ...(issue.humanAction ? { humanAction: issue.humanAction } : {}),
+         ...(issue.resolution ? { resolution: issue.resolution } : {}),
          project: issue.project,
          area: issue.area,
          labels: issue.labels,
          parentIssue: issue.parentIssue,
          subissues: issue.subissues,
+         ...(issue.comments && issue.comments.length > 0 ? { comments: issue.comments } : {}),
+         ...(issue.artifacts && issue.artifacts.length > 0 ? { artifacts: issue.artifacts } : {}),
+         ...(issue.documents && issue.documents.length > 0 ? { documents: issue.documents } : {}),
          objective,
          state: isCompleted(issue)
             ? 'completed'

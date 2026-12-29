@@ -151,8 +151,32 @@ function buildInstrumentedDb(scale = 10) {
    const objId = addIssue('p_pon', 'PON', 9999, 'to-do', {
       title: 'Objetivo final con búsqueda única',
       description: 'Descripción del objetivo PON-9999',
+      humanAction: 'Validar en dispositivo antes de publicar',
       updatedAt: now + 5000,
    });
+   const issueComments = [
+      {
+         _id: 'c_1',
+         issueId: objId,
+         body: 'Hallazgo clave en el último comentario.',
+         kind: 'comment',
+         authorId: 'claude',
+         createdAt: now - 1000,
+         updatedAt: now - 1000,
+      },
+   ];
+   const issueArtifacts = [
+      {
+         _id: 'art_1',
+         issueId: objId,
+         title: 'Prototipo v2',
+         url: 'https://example.com/proto',
+         kind: 'prototype',
+         description: 'Comparativa',
+         createdAt: now - 500,
+         updatedAt: now - 500,
+      },
+   ];
    issueRelations.push(
       { _id: 'rel_leaf', blockerIssueId: leafId, blockedIssueId: midId, createdAt: now },
       { _id: 'rel_mid', blockerIssueId: midId, blockedIssueId: objId, createdAt: now }
@@ -191,6 +215,9 @@ function buildInstrumentedDb(scale = 10) {
       labels,
       issues,
       issueRelations,
+      issueComments,
+      issueArtifacts,
+      documentIssues: [],
       documents,
    };
    const byId = new Map<string, { table: string; doc: Record<string, any> }>();
@@ -316,10 +343,11 @@ test('executionPath traverses only the prerequisite graph (<25 docs at 10x scale
    assert.deepEqual(indexedPath.readyNow, legacyPath.readyNow);
    assert.equal(indexedPath.summary, legacyPath.summary);
    assert.equal(indexedPath.issues.length, 3);
-   assert.equal(
-      indexedPath.issues.find((i: any) => i.identifier === 'PON-9999')?.description,
-      'Descripción del objetivo PON-9999'
-   );
+   const objContext = indexedPath.issues.find((i: any) => i.identifier === 'PON-9999');
+   assert.equal(objContext?.description, 'Descripción del objetivo PON-9999');
+   assert.equal(objContext?.humanAction, 'Validar en dispositivo antes de publicar');
+   assert.equal(objContext?.comments?.length, 1);
+   assert.equal(objContext?.artifacts?.length, 1);
 
    // 10x scale: indexed reads <25 docs vs >3800 docs (>150x reduction in docs, >400x in bytes!)
    assert.ok(indexedStats.docs < 25, `Expected <25 docs read, got ${indexedStats.docs}`);

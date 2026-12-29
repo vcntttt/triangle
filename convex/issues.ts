@@ -886,7 +886,17 @@ export const executionPath = query({
          )
       );
 
-      const [projectDocs, areaDocs, labelDocs, parentDocs, subissueGroups] = await Promise.all([
+      const objectiveList = objectiveDocs.filter((doc): doc is Doc<'issues'> => doc !== null);
+      const [
+         projectDocs,
+         areaDocs,
+         labelDocs,
+         parentDocs,
+         subissueGroups,
+         objectiveComments,
+         objectiveArtifacts,
+         objectiveDocuments,
+      ] = await Promise.all([
          Promise.all(uniqueProjectIds.map((id) => ctx.db.get(id))),
          Promise.all(uniqueAreaIds.map((id) => ctx.db.get(id))),
          Promise.all(uniqueLabelIds.map((id) => ctx.db.get(id))),
@@ -899,7 +909,57 @@ export const executionPath = query({
                   .collect()
             )
          ),
+         Promise.all(
+            objectiveList.map((doc) =>
+               ctx.db
+                  .query('issueComments')
+                  .withIndex('by_issue_createdAt', (q) => q.eq('issueId', doc._id))
+                  .collect()
+            )
+         ),
+         Promise.all(
+            objectiveList.map((doc) =>
+               ctx.db
+                  .query('issueArtifacts')
+                  .withIndex('by_issue_createdAt', (q) => q.eq('issueId', doc._id))
+                  .collect()
+            )
+         ),
+         Promise.all(objectiveList.map((doc) => listIssueDocuments(ctx, doc._id))),
       ]);
+
+      const commentsByObjective = new Map(
+         objectiveList.map((doc, index) => [
+            doc._id,
+            objectiveComments[index]!.map((comment) => ({
+               authorId: comment.authorId,
+               kind: comment.kind,
+               body: comment.body,
+               createdAt: nowIso(comment.createdAt),
+            })),
+         ])
+      );
+      const artifactsByObjective = new Map(
+         objectiveList.map((doc, index) => [
+            doc._id,
+            objectiveArtifacts[index]!.map((artifact) => ({
+               kind: artifact.kind,
+               title: artifact.title,
+               url: artifact.url,
+               description: toNullable(artifact.description),
+            })),
+         ])
+      );
+      const documentsByObjective = new Map(
+         objectiveList.map((doc, index) => [
+            doc._id,
+            objectiveDocuments[index]!.map((document) => ({
+               id: document.id,
+               title: document.title,
+               path: document.path,
+            })),
+         ])
+      );
 
       const projectsById = new Map(
          projectDocs
@@ -957,17 +1017,21 @@ export const executionPath = query({
                   status: blocked.status,
                }));
 
+            const isObjective = objectiveIds.has(doc._id);
             return {
                id: doc._id,
                identifier: doc.identifier,
                title: doc.title,
-               // Only objectives carry descriptions, matching the previous MCP behavior.
-               description: objectiveIds.has(doc._id) ? toNullable(doc.description) : null,
+               // Objectives carry full execution context (description, comments, artifacts, documents)
+               // so agents do not need a redundant follow-up triangle_get_issue call.
+               description: isObjective ? toNullable(doc.description) : null,
                status: doc.status,
                priority: doc.priority,
                assigneeId: toNullable(doc.assigneeId),
                estimatedHours: toNullable(doc.estimatedHours),
                dueDate: doc.dueDate ? nowIso(doc.dueDate) : null,
+               ...(doc.humanAction ? { humanAction: doc.humanAction } : {}),
+               ...(isObjective && doc.resolution ? { resolution: doc.resolution } : {}),
                project: project
                   ? { id: project._id, name: project.name, slug: project.slug }
                   : null,
@@ -982,6 +1046,13 @@ export const executionPath = query({
                subissues,
                blockedBy,
                blocks,
+               ...(isObjective
+                  ? {
+                       comments: commentsByObjective.get(doc._id) ?? [],
+                       artifacts: artifactsByObjective.get(doc._id) ?? [],
+                       documents: documentsByObjective.get(doc._id) ?? [],
+                    }
+                  : {}),
             };
          });
 
