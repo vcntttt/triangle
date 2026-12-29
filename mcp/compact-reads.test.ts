@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addBlocker, removeBlocker, search, setStatus } from '../convex/issues';
-import { agentView, workspaceSnapshot } from '../convex/projects';
+import { addBlocker, create, removeBlocker, search, setStatus } from '../convex/issues';
+import { agentView, createUpdate, workspaceSnapshot } from '../convex/projects';
 import {
+   buildIssueListContent,
    formatDocumentListText,
    formatExecutionPathText,
    formatIssueListText,
    formatOneLineIssueConfirmation,
    formatProjectViewText,
    formatWorkspaceText,
+   shouldDefaultExcludeClosed,
    toCompactListProjectsJson,
    toSparseIssueJson,
 } from './compact-format';
@@ -155,6 +157,8 @@ function buildFixture(scale = 1) {
    };
 
    const db = {
+      normalizeId: (table: string, id: string) =>
+         tables[table]?.some((row) => row._id === id) ? id : null,
       get: async (id: string) =>
          Object.values(tables)
             .flat()
@@ -253,11 +257,44 @@ test('agentView active-first keeps all Te toca, reports omitted counts + flags, 
       /Valid statuses: .*in-progress/
    );
 
-   // Blocker mutations accept human-readable identifiers directly.
+   // Blocker mutations accept human-readable identifiers directly and never mutate blocked.updatedAt.
+   const blockedBeforeBlockerOps = tables.issues.find(
+      (issue) => issue._id === blockedId
+   )!.updatedAt;
    await (addBlocker as any)._handler(ctx, { blockedIssueId: 'PON-2', blockerIssueId: 'PON-5' });
    assert.equal(tables.issueRelations.length, 2);
+   assert.equal(
+      tables.issues.find((issue) => issue._id === blockedId)!.updatedAt,
+      blockedBeforeBlockerOps,
+      'addBlocker must not mutate blocked issue updatedAt'
+   );
    await (removeBlocker as any)._handler(ctx, { blockedIssueId: 'PON-2', blockerIssueId: 'PON-5' });
    assert.equal(tables.issueRelations.length, 1);
+   assert.equal(
+      tables.issues.find((issue) => issue._id === blockedId)!.updatedAt,
+      blockedBeforeBlockerOps,
+      'removeBlocker must not mutate blocked issue updatedAt'
+   );
+
+   // Writes resolve project slugs, parent identifiers, and area names directly (no ID lookup needed).
+   const created = await (create as any)._handler(ctx, {
+      title: 'Subtarea creada sin buscar IDs',
+      status: 'to-do',
+      priority: 'high',
+      projectId: 'ponderapp',
+      areaId: 'App móvil',
+      parentIssueId: 'PON-2',
+   });
+   assert.equal(created.project?.slug, 'ponderapp');
+   assert.equal(created.area?.name, 'App móvil');
+   assert.equal(created.parentIssue?.identifier, 'PON-2');
+
+   const update = await (createUpdate as any)._handler(ctx, {
+      projectId: 'PON',
+      health: 'on-track',
+      body: 'Avance sin buscar ID interno.',
+   });
+   assert.equal(update.projectId, 'p1');
 });
 
 test('execution path text carries full objective context and writes confirm in one line', () => {
@@ -343,7 +380,7 @@ test('search by project slug, query, and readyOnly + external consumer compatibi
    const { ctx } = buildFixture(2);
 
    const found = await (search as any)._handler(ctx, {
-      project: 'ponderapp',
+      projectId: 'ponderapp',
       query: 'notificaciones iOS',
    });
    assert.equal(found.length, 1);
@@ -351,6 +388,34 @@ test('search by project slug, query, and readyOnly + external consumer compatibi
    // today.ts contract: identifier, title, updatedAt are always present.
    assert.equal(typeof found[0].title, 'string');
    assert.equal(typeof found[0].updatedAt, 'string');
+
+   // Text search (`query`) includes closed issues by default so duplicate checks never miss them.
+   assert.equal(shouldDefaultExcludeClosed({ query: 'Tarea PON-150' }), false);
+   assert.equal(shouldDefaultExcludeClosed({ statuses: ['completed'] }), false);
+   assert.equal(shouldDefaultExcludeClosed({}), true);
+   const closedMatch = await (search as any)._handler(ctx, {
+      projectId: 'ponderapp',
+      query: 'PON-150',
+      excludeClosed: shouldDefaultExcludeClosed({ query: 'PON-150' }),
+   });
+   assert.equal(closedMatch.length, 1);
+   assert.equal(closedMatch[0].status, 'completed');
+
+   // Unfiltered list keeps content[0] as a pure JSON array and surfaces omitted closed count in content[1].
+   const jsonBlocks = buildIssueListContent(found, {
+      format: 'json',
+      includeProject: false,
+      omittedClosed: 40,
+   });
+   assert.equal(jsonBlocks.length, 2);
+   assert.equal(JSON.parse(jsonBlocks[0]!.text)[0].identifier, 'PON-1');
+   assert.match(jsonBlocks[1]!.text, /omitidas: 40 cerradas \(excludeClosed:false\)/);
+   const textBlocks = buildIssueListContent(found, {
+      format: 'text',
+      includeProject: false,
+      omittedClosed: 40,
+   });
+   assert.match(textBlocks[0]!.text, /omitidas: 40 cerradas \(excludeClosed:false\)/);
 
    const ready = await (search as any)._handler(ctx, {
       project: 'PON',

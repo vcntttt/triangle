@@ -268,16 +268,8 @@ export default defineSchema({
    })
       .index('by_identifier', ['identifier'])
       .index('by_project', ['projectId'])
-      .index('by_project_status', ['projectId', 'status'])
-      .index('by_status', ['status'])
-      .index('by_project_updatedAt', ['projectId', 'updatedAt'])
-      .index('by_updatedAt', ['updatedAt'])
       .index('by_parent_issue', ['parentIssueId'])
-      .index('by_rank', ['rank'])
-      .searchIndex('search_title', {
-         searchField: 'title',
-         filterFields: ['projectId', 'status'],
-      }),
+      .index('by_rank', ['rank']),
    // Last issue number handed out per identifier key, so deleted numbers are never reused.
    issueCounters: defineTable({
       key: v.string(),

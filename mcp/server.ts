@@ -6,18 +6,19 @@ import { z } from 'zod';
 import { api } from '../convex/_generated/api';
 import type { Id } from '../convex/_generated/dataModel';
 import { normalizeInlineToken } from '../lib/issue-inline-tokens';
+import { isResolvedIssueStatus } from '../lib/issue-status';
 import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
 import {
+   buildIssueListContent,
    formatDocumentListText,
    formatExecutionPathText,
    formatIssueDetailText,
-   formatIssueListText,
    formatOneLineIssueConfirmation,
    formatProjectViewText,
    formatWorkspaceText,
    sanitizeInline,
+   shouldDefaultExcludeClosed,
    toCompactListProjectsJson,
-   toSparseIssueJson,
 } from './compact-format';
 import { createCompactToolRegistrar, isoDateSchema } from './schema-compact';
 
@@ -227,7 +228,7 @@ export function createTriangleMcpServer(
       { name: 'triangle', version: '0.3.0' },
       {
          instructions:
-            'Report outcomes with triangle_report. Start issue work with triangle_get_execution_path (returns prerequisites, stages, and objective description/comments/artifacts/documents/humanAction so no follow-up triangle_get_issue is needed). Issue writes accept identifiers like PON-159.',
+            'Report outcomes with triangle_report. Start issue work with triangle_get_execution_path (returns prerequisites, stages, and full description/comments/artifacts/documents/humanAction for objectives and ready prerequisites, so no follow-up get_issue is needed). Issue, project, area, and document tools accept identifiers (PON-159), project slugs/keys (ponderapp, PON), and area names directly.',
       }
    );
    const { registerTool, install } = createCompactToolRegistrar(server);
@@ -306,11 +307,14 @@ export function createTriangleMcpServer(
       'triangle_list_issues',
       {
          description:
-            'Search issues by project (slug/key/id), query, labels, statuses, readyOnly, awaitingHuman, or ISO timestamps. Excludes closed by default unless statuses/updated*/excludeClosed:false is set.',
+            'Search issues by project (slug/key/id), query, labels, statuses, readyOnly, awaitingHuman, or ISO dates. Excludes closed (with count) unless query/statuses/updated*/excludeClosed:false is set.',
          inputSchema: {
-            projectId: z.string().optional(),
-            project: z.string().optional().describe('Project slug, key, name, or ID.'),
-            query: z.string().optional().describe('Identifier or title substring.'),
+            projectId: z.string().optional().describe('Slug, key, name, or ID.'),
+            project: z.string().optional().describe('Alias for projectId.'),
+            query: z
+               .string()
+               .optional()
+               .describe('Identifier or title substring (includes closed).'),
             labelIds: z.array(z.string()).optional(),
             statuses: z.array(z.string()).optional(),
             excludeClosed: z.boolean().optional(),
@@ -325,19 +329,41 @@ export function createTriangleMcpServer(
          },
          annotations: { readOnlyHint: true },
       },
-      ({ format, ...input }) =>
-         run(async () => {
-            const excludeClosed =
-               input.excludeClosed ??
-               (input.statuses === undefined &&
-                  input.updatedAfter === undefined &&
-                  input.updatedBefore === undefined);
-            const rows = await convex.query(api.issues.search, { ...input, excludeClosed });
-            if (format === 'text') {
-               return formatIssueListText(rows, !(input.projectId || input.project));
+      async ({ format, ...input }) => {
+         try {
+            const excludeClosed = shouldDefaultExcludeClosed(input);
+            const includeProject = !(input.projectId || input.project);
+            // When excluding closed implicitly (not readyOnly), fetch all matches once so we can
+            // report the exact omitted closed count alongside the open rows.
+            if (excludeClosed && !input.readyOnly) {
+               const allRows = await convex.query(api.issues.search, {
+                  ...input,
+                  excludeClosed: false,
+                  limit: undefined,
+               });
+               const openRows = allRows.filter((row) => !isResolvedIssueStatus(row.status));
+               const omittedClosed = allRows.length - openRows.length;
+               const visible = input.limit ? openRows.slice(0, input.limit) : openRows;
+               return {
+                  content: buildIssueListContent(visible, {
+                     format,
+                     includeProject,
+                     omittedClosed,
+                  }),
+               };
             }
-            return toSparseIssueJson(rows);
-         })
+            const rows = await convex.query(api.issues.search, { ...input, excludeClosed });
+            return {
+               content: buildIssueListContent(rows, {
+                  format,
+                  includeProject,
+                  omittedClosed: 0,
+               }),
+            };
+         } catch (error) {
+            return toolError(error);
+         }
+      }
    );
 
    registerTool(

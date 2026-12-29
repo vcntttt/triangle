@@ -4,7 +4,13 @@ import { getErrorMessage } from '@/lib/error-message';
 import type { ExperimentItem, ExperimentStatus } from '@/lib/experiments';
 import { useExperimentCommands } from '@/src/data/experiments';
 
-// Actions shared by the card, its context menu and the reading view.
+export const copyText = (prompt: string) =>
+   navigator.clipboard.writeText(prompt).then(
+      () => toast.success('Prompt copied'),
+      () => toast.error('Could not copy the prompt.')
+   );
+
+// Actions shared by the list, its context menu and the reading view.
 export function useExperimentActions(experiment: ExperimentItem) {
    const router = useRouter();
    const { setExperimentStatus, removeExperiment } = useExperimentCommands();
@@ -29,10 +35,6 @@ export function useExperimentActions(experiment: ExperimentItem) {
             () => removeExperiment({ experimentId: experiment.id }),
             'Could not delete the experiment.'
          ),
-      copyPrompt: () =>
-         navigator.clipboard.writeText(experiment.prompt ?? '').then(
-            () => toast.success('Prompt copied'),
-            () => toast.error('Could not copy the prompt.')
-         ),
+      copyPrompt: () => copyText(experiment.prompt ?? ''),
    };
 }
