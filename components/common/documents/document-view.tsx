@@ -7,6 +7,7 @@ import {
    Copy,
    Download,
    ExternalLink,
+   FilePlus2,
    History,
    MoreHorizontal,
    Pencil,
@@ -126,7 +127,7 @@ export function DocumentView({ document }: { document: DocumentDetail }) {
    const { addDocumentComment } = useCommentCommands();
    const viewer = useViewerUser();
    const [isHistoryOpen, setIsHistoryOpen] = useState(false);
-   const { latestVersion } = document;
+   const { latestVersion, origin } = document;
    const projects = useProjectOptions();
    // A repository file carries its title as a heading, which the page already shows.
    const body = useMemo(() => {
@@ -204,8 +205,20 @@ export function DocumentView({ document }: { document: DocumentDetail }) {
                      </button>
                   </span>
                ))}
-               {latestVersion ? (
-                  <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+               {origin ? (
+                  <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                     <span className="inline-flex items-center gap-1">
+                        <FilePlus2 className="size-3.5" />
+                        <span suppressHydrationWarning>
+                           {resolveAuthor(origin.actorId, viewer).name} created{' '}
+                           {formatDistanceToNow(origin.createdAt, { addSuffix: true })}
+                        </span>
+                     </span>
+                     <AuthorSource source={origin.source} />
+                  </span>
+               ) : null}
+               {latestVersion && latestVersion.number !== origin?.number ? (
+                  <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                      <button
                         type="button"
                         title="Version history"

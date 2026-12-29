@@ -12,7 +12,13 @@ import {
    summarizeDocument,
 } from './documentRecords';
 import { resolveProject } from './projects';
-import { latestVersion, recordVersion, summarizeVersion, versionSummary } from './textVersions';
+import {
+   latestVersion,
+   originalVersion,
+   recordVersion,
+   summarizeVersion,
+   versionSummary,
+} from './textVersions';
 
 const MAX_LISTED = 500;
 const MAX_FOUND = 20;
@@ -174,6 +180,8 @@ export const get = query({
          ),
          comments: v.array(documentComment),
          revision: v.string(),
+         // Who created it and from which thread. Null for GitHub documents and older ones.
+         origin: v.union(versionSummary, v.null()),
          // Null for GitHub documents and for those nobody edited since the history exists.
          latestVersion: v.union(versionSummary, v.null()),
       }),
@@ -182,7 +190,7 @@ export const get = query({
    handler: async (ctx, { documentId }) => {
       const document = await findDocument(ctx, documentId);
       if (!document) return null;
-      const [summary, content, links, comments, revision, version] = await Promise.all([
+      const [summary, content, links, comments, revision, version, origin] = await Promise.all([
          summarizeDocument(ctx, document),
          getDocumentContent(ctx, document._id),
          ctx.db
@@ -192,6 +200,7 @@ export const get = query({
          listDocumentComments(ctx, document._id),
          documentRevision(ctx, document),
          latestVersion(ctx, { documentId: document._id }),
+         originalVersion(ctx, { documentId: document._id }, document.createdAt),
       ]);
       const issues = await Promise.all(links.map((link) => ctx.db.get(link.issueId)));
       return {
@@ -202,6 +211,7 @@ export const get = query({
             .map(({ _id, identifier, title }) => ({ id: _id, identifier, title })),
          comments,
          revision,
+         origin: origin && summarizeVersion(origin),
          latestVersion: version && summarizeVersion(version),
       };
    },

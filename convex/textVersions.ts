@@ -26,6 +26,13 @@ export function latestVersion(ctx: QueryCtx, text: VersionedText) {
    return versionsOf(ctx, text).order('desc').first();
 }
 
+// The version written when the text was created, which says who created it. Null for texts older
+// than the history: their first version is the oldest one kept, not the original.
+export async function originalVersion(ctx: QueryCtx, text: VersionedText, createdAt: number) {
+   const first = await versionsOf(ctx, text).order('asc').first();
+   return first && first.createdAt === createdAt && first.actorId !== UNKNOWN_AUTHOR ? first : null;
+}
+
 async function insertVersion(
    ctx: MutationCtx,
    {

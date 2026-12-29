@@ -53,7 +53,7 @@ Agents are the authors of what they write, never `me`. Every tool that writes to
 
 A hook in Vicente's dotfiles fills `source` in Claude Code and Codex, so an agent there does not need to look it up. The hook marks its data as `verified`. What an agent declares by itself shows as «self-reported» in the UI. The mark is a convention between trusted clients, not a security boundary: the server cannot tell who set it.
 
-Each change to the text of a document or to the title or description of an issue stores a version with its full text and its author. `triangle_get_history` lists them, and with `version` returns what that one changed. Texts written before versions existed get a first version by an unknown author on their next edit. Vicente's autosaves within ten minutes share a version.
+Each change to the text of a document or to the title or description of an issue stores a version with its full text and its author. `triangle_get_history` lists them, and with `version` returns what that one changed. The first version is also the origin of a document: `triangle_get_document` returns it as `origin`, with the model, effort, and thread that created it. Texts written before versions existed get a first version by an unknown author on their next edit. Vicente's autosaves within ten minutes share a version.
 
 Comments work on GitHub documents too. Each one keeps the version it was written about, so the UI can tell when the document changed afterwards. Triangle deletes a document's comments and versions with the document, including when a GitHub file leaves its repository.
 
