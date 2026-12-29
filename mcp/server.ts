@@ -6,10 +6,20 @@ import { z } from 'zod';
 import { api } from '../convex/_generated/api';
 import type { Id } from '../convex/_generated/dataModel';
 import { normalizeInlineToken } from '../lib/issue-inline-tokens';
-import { isResolvedIssueStatus } from '../lib/issue-status';
 import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
-import { createExecutionPath } from './execution-path';
-import { createCompactCatalog, isoDateSchema } from './tool-catalog';
+import {
+   formatDocumentListText,
+   formatExecutionPathText,
+   formatIssueDetailText,
+   formatIssueListText,
+   formatOneLineIssueConfirmation,
+   formatProjectViewText,
+   formatWorkspaceText,
+   sanitizeInline,
+   toCompactListProjectsJson,
+   toSparseIssueJson,
+} from './compact-format';
+import { createCompactToolRegistrar, isoDateSchema } from './schema-compact';
 
 // Compact on purpose: agents pay for every character, and none of them needs the indentation.
 function result(value: unknown) {
@@ -37,7 +47,7 @@ async function run<T>(operation: () => Promise<T>) {
    }
 }
 
-// Issue mutations confirm the change; triangle_get_issue returns the full record.
+// Issue mutations confirm the change in one line; triangle_get_issue returns the full record.
 async function runIssueMutation(
    operation: () => Promise<{
       id: string;
@@ -50,8 +60,7 @@ async function runIssueMutation(
    return run(async () => {
       const issue = await operation();
       if (!issue) throw new Error('Issue not found.');
-      const { id, identifier, title, status, humanAction } = issue;
-      return { id, identifier, title, status, humanAction };
+      return formatOneLineIssueConfirmation(issue);
    });
 }
 
@@ -99,8 +108,9 @@ const humanActionSchema = z
    .string()
    .min(1)
    .max(200)
-   .describe('«Te toca»: human-only action in Spanish imperative.');
+   .describe('«Te toca»: imperative Spanish action only the human can take.');
 const healthSchema = z.enum(['no-update', 'off-track', 'on-track', 'at-risk']);
+const formatSchema = z.enum(['text', 'json']).optional();
 const optionKindSchema = z.enum(['status', 'priority', 'attention']);
 const cadenceSchema = z
    .number()
@@ -108,9 +118,7 @@ const cadenceSchema = z
    .min(1)
    .max(365)
    .nullable()
-   .describe(
-      'Attention only: days between expected project updates. After one missed period health shows at-risk, after two off-track. null disables decay.'
-   );
+   .describe('Attention only: days between updates before health decays; null disables.');
 const experimentStatusSchema = z.enum([
    'idea',
    'ready',
@@ -217,19 +225,19 @@ export function createTriangleMcpServer(
       { name: 'triangle', version: '0.3.0' },
       {
          instructions:
-            'Report outcomes with triangle_report (PON-159 or project slug). For issue work, call triangle_get_execution_path first with objectiveIdentifiers. Use triangle_manage({action:"help"}) for secondary admin/document/comment/blocker actions.',
+            'Report outcomes with triangle_report. Start issue work with triangle_get_execution_path (returns prerequisites, stages, and objective description/comments/artifacts/documents/humanAction so no follow-up triangle_get_issue is needed). Issue writes accept identifiers like PON-159.',
       }
    );
-   const catalog = createCompactCatalog(server);
+   const { registerTool, install } = createCompactToolRegistrar(server);
 
-   catalog.registerTool(
+   registerTool(
       'triangle_report',
       {
          description:
-            'Record issue (PON-159) or project (slug/key/name) outcome in one call. Issues: adds comment, moves status, stores resolution when completed. Projects: appends to weekly update.',
+            'Record work outcome in one call on an issue (PON-159) or project (slug/key/name): saves summary, updates status/resolution or weekly update, returns one line.',
          inputSchema: {
-            target: z.string().min(1).describe('Issue identifier or project slug/key/name.'),
-            summary: z.string().min(1).max(600).describe('1-2 sentences in Spanish.'),
+            target: z.string().min(1).describe('Issue identifier (PON-159) or project slug/name.'),
+            summary: z.string().min(1).max(600).describe('1-2 Spanish sentences on what changed.'),
             status: z
                .string()
                .optional()
@@ -238,19 +246,7 @@ export function createTriangleMcpServer(
                .nullable()
                .optional()
                .describe('Issues only; null clears it (required before completed).'),
-            links: z
-               .array(
-                  z.string().refine((value) => {
-                     try {
-                        const url = new URL(value);
-                        return url.protocol === 'http:' || url.protocol === 'https:';
-                     } catch {
-                        return false;
-                     }
-                  }, 'Must be an http(s) URL.')
-               )
-               .max(5)
-               .optional(),
+            links: z.array(z.string().url()).max(5).optional(),
             health: healthSchema.optional().describe('Projects only.'),
             agent: z.enum(['claude', 'codex', 'opencode', 'antigravity']).optional(),
          },
@@ -259,169 +255,109 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.reports.create, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_workspace',
       {
          description:
-            'Return valid statuses, priorities, attentions (with cadence), projects with effective health, labels, areas, and recent updates.',
+            'Return statuses, priorities, attentions, labels, areas, and projects with effective health in one compact read.',
+         inputSchema: {
+            format: formatSchema,
+         },
          annotations: { readOnlyHint: true },
       },
-      () =>
+      ({ format }) =>
          run(async () => {
-            const [projects, labels, updates, issueStatuses, viewer] = await Promise.all([
-               convex.query(api.projects.page, {}),
-               convex.query(api.labels.options, {}),
-               convex.query(api.projects.updatesPage, {}),
-               convex.query(api.issueStatuses.list, {}),
-               convex.query(api.viewer.profile, {}),
-            ]);
-            const areas = (
-               await Promise.all(
-                  projects.projects.map((project) =>
-                     convex.query(api.projects.areas, { projectId: project.id })
-                  )
-               )
-            ).flat();
-
-            return {
-               issueStatuses,
-               projectStatuses: projects.statusOptions,
-               projectPriorities: projects.priorityOptions,
-               projectAttentions: projects.attentionOptions,
-               projects: projects.projects.map((project) =>
-                  withEffectiveHealth(project, projects.attentionOptions)
+            const snapshot = await convex.query(api.projects.workspaceSnapshot, {});
+            const hydrated = {
+               ...snapshot,
+               projects: snapshot.projects.map((project) =>
+                  withEffectiveHealth(project, snapshot.projectAttentions)
                ),
-               labels,
-               areas,
-               recentProjectUpdates: updates.updates.slice(0, 5),
-               assignableUsers: [viewer],
             };
+            return format === 'json' ? hydrated : formatWorkspaceText(hydrated);
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_get_execution_path',
       {
          description:
-            'Get transitive prerequisites, readyNow work, blockers, objective descriptions, and parallel stages for objectiveIdentifiers.',
+            'Start issue work here: returns prerequisites, blockers, parallel stages, and objective description, comments, artifacts, documents, and «Te toca» (no follow-up get_issue needed).',
          inputSchema: {
             objectiveIdentifiers: z.array(z.string().min(1)).min(1),
             includeCompleted: z.boolean().optional(),
+            format: formatSchema,
          },
          annotations: { readOnlyHint: true, idempotentHint: true },
       },
-      ({ objectiveIdentifiers, includeCompleted }) =>
+      ({ objectiveIdentifiers, includeCompleted, format }) =>
          run(async () => {
-            // Lists omit descriptions, so only the objectives bring theirs.
-            const [page, ...objectives] = await Promise.all([
-               convex.query(api.issues.page, {}),
-               ...objectiveIdentifiers.map((issueIdentifier) =>
-                  convex.query(api.issues.detail, { issueIdentifier })
-               ),
-            ]);
-            const descriptions = new Map(
-               objectives.map((objective) => [objective?.id, objective?.description ?? null])
-            );
-            return createExecutionPath(
-               page.issues.map((issue) => ({
-                  ...issue,
-                  description: descriptions.get(issue.id) ?? null,
-               })),
-               page.statusOptions,
+            const path = await convex.query(api.issues.executionPath, {
                objectiveIdentifiers,
-               includeCompleted
-            );
+               includeCompleted,
+            });
+            return format === 'json' ? path : formatExecutionPathText(path);
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_list_issues',
       {
          description:
-            'Search issues by project, labels, statuses, ISO dates, or awaitingHuman («Te toca»). Compact rows without description; blockedBy lists open blockers.',
+            'Search issues by project (slug/key/id), query, labels, statuses, readyOnly, awaitingHuman, or ISO timestamps. Compact rows with open blockers only.',
          inputSchema: {
             projectId: z.string().optional(),
+            project: z.string().optional().describe('Project slug, key, name, or ID.'),
+            query: z.string().optional().describe('Identifier or title substring.'),
             labelIds: z.array(z.string()).optional(),
             statuses: z.array(z.string()).optional(),
+            excludeClosed: z.boolean().optional(),
+            readyOnly: z.boolean().optional().describe('Open, unblocked, not waiting on human.'),
             createdBefore: isoDateSchema.optional(),
             createdAfter: isoDateSchema.optional(),
             updatedBefore: isoDateSchema.optional(),
             updatedAfter: isoDateSchema.optional(),
             awaitingHuman: z.boolean().optional(),
+            limit: z.number().int().min(1).max(500).optional(),
+            format: formatSchema.describe('json (default) or text.'),
          },
          annotations: { readOnlyHint: true },
       },
-      (input) => run(() => convex.query(api.issues.search, input))
-   );
-
-   catalog.registerTool(
-      'triangle_get_issue',
-      {
-         description: 'Get full detail and history of one issue by identifier (e.g. PON-167).',
-         inputSchema: { identifier: z.string().min(1) },
-         annotations: { readOnlyHint: true },
-      },
-      ({ identifier }) =>
-         run(() => convex.query(api.issues.detail, { issueIdentifier: identifier }))
-   );
-
-   catalog.registerTool(
-      'triangle_save_issue',
-      {
-         description:
-            'Create (omit issueId; title, status, priority required) or update (pass issueId) an issue. Pass null to clear nullable fields.',
-         inputSchema: {
-            issueId: z.string().min(1).optional(),
-            title: z.string().min(1).optional(),
-            description: z.string().nullable().optional(),
-            status: z.string().min(1).optional(),
-            priority: z.string().min(1).optional(),
-            environment: z.enum(['development', 'production']).optional(),
-            projectId: z.string().nullable().optional(),
-            projectName: z.string().nullable().optional(),
-            areaId: z.string().nullable().optional(),
-            labelIds: z.array(z.string()).optional(),
-            labelNames: z.array(z.string()).optional(),
-            assigneeId: z.string().nullable().optional(),
-            estimatedHours: z.number().nonnegative().nullable().optional(),
-            dueDate: isoDateSchema.nullable().optional(),
-            parentIssueId: z.string().nullable().optional(),
-            humanAction: humanActionSchema.nullable().optional(),
-         },
-      },
-      ({ issueId, ...input }) =>
-         runIssueMutation(async () => {
-            if (issueId) {
-               return convex.mutation(api.issues.update, { issueId, ...input });
+      ({ format, ...input }) =>
+         run(async () => {
+            const rows = await convex.query(api.issues.search, input);
+            if (format === 'text') {
+               return formatIssueListText(rows, !(input.projectId || input.project));
             }
-            if (!input.title || !input.status || !input.priority) {
-               throw new Error('title, status, and priority are required to create an issue.');
-            }
-            return convex.mutation(api.issues.create, {
-               title: input.title,
-               description: input.description ?? undefined,
-               status: input.status,
-               priority: input.priority,
-               environment: input.environment,
-               projectId: input.projectId ?? undefined,
-               projectName: input.projectName ?? undefined,
-               areaId: input.areaId ?? undefined,
-               labelIds: input.labelIds,
-               labelNames: input.labelNames,
-               estimatedHours: input.estimatedHours ?? undefined,
-               dueDate: input.dueDate ?? undefined,
-               parentIssueId: input.parentIssueId ?? undefined,
-               humanAction: input.humanAction ?? undefined,
-               assigneeId: input.assigneeId ?? 'me',
-            });
+            return toSparseIssueJson(rows);
          })
    );
 
-   catalog.registerTool(
+   registerTool(
+      'triangle_get_issue',
+      {
+         description:
+            'Get full detail of one issue by identifier (e.g. PON-167). Omits audit activity unless includeActivity:true.',
+         inputSchema: {
+            identifier: z.string().min(1),
+            includeActivity: z.boolean().optional(),
+            format: formatSchema,
+         },
+         annotations: { readOnlyHint: true },
+      },
+      ({ identifier, includeActivity, format }) =>
+         run(async () => {
+            const detail = await convex.query(api.issues.detail, { issueIdentifier: identifier });
+            if (!detail) return null;
+            return format === 'json' ? detail : formatIssueDetailText(detail, includeActivity);
+         })
+   );
+
+   registerTool(
       'triangle_create_issue',
       {
          description:
-            'Create an issue assigned to me. Prefer projectName/labelNames; get valid status/priority from triangle_workspace.',
+            'Create an issue assigned to me. Prefer projectName/labelNames; returns one line.',
          inputSchema: {
             title: z.string().min(1),
             description: z.string().optional(),
@@ -448,11 +384,11 @@ export function createTriangleMcpServer(
          )
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_update_issue',
       {
          description:
-            'Update an issue by internal issueId. Omit unchanged fields; pass null to clear nullable fields.',
+            'Update an issue by identifier (PON-159) or ID; omit unchanged fields, pass null to clear.',
          inputSchema: {
             issueId: z.string().min(1),
             title: z.string().min(1).optional(),
@@ -475,12 +411,11 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.update, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_set_issue_status',
       {
-         title: 'Set Triangle issue status',
          description:
-            'Change an issue status, with optional child cascading and parent advancement.',
+            'Change issue status by identifier (PON-159) or ID, with optional child cascade or parent advance.',
          inputSchema: {
             issueId: z.string().min(1),
             status: z.string().min(1),
@@ -491,55 +426,48 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.setStatus, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_archive_issue',
       {
-         title: 'Archive a Triangle issue',
-         description:
-            'Archive an issue. This changes its status to archived and is reversible through triangle_set_issue_status.',
+         description: 'Archive an issue by identifier or ID (reversible via set_issue_status).',
          inputSchema: { issueId: z.string().min(1) },
          annotations: { destructiveHint: true },
       },
       ({ issueId }) => runIssueMutation(() => convex.mutation(api.issues.archive, { issueId }))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_close_issue',
       {
-         title: 'Close Triangle issue with resolution',
-         description:
-            'Mark an issue completed and persist its resolution. Reopening the issue later does not erase the resolution.',
+         description: 'Complete an issue by identifier or ID and persist its resolution.',
          inputSchema: { issueId: z.string().min(1), resolution: z.string().min(1) },
       },
       (input) => runIssueMutation(() => convex.mutation(api.issues.close, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_assign_issue',
       {
-         title: 'Assign Triangle issue',
-         description: 'Assign an issue to an assignee ID, or pass null to unassign it.',
+         description: 'Assign an issue by identifier or ID (null unassigns).',
          inputSchema: { issueId: z.string().min(1), assigneeId: z.string().nullable() },
       },
       (input) => runIssueMutation(() => convex.mutation(api.issues.assign, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_claim_issue',
       {
-         title: 'Claim Triangle issue',
-         description: 'Assign an issue to the current local Triangle user.',
+         description: 'Assign an issue (by identifier or ID) to me.',
          inputSchema: { issueId: z.string().min(1) },
       },
       (input) => runIssueMutation(() => convex.mutation(api.issues.claim, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_add_issue_comment',
       {
-         title: 'Add issue comment',
          description:
-            'Add a normal comment or a durable triage note. Use authorId to mark the author: "me" for the human user, or the assistant name. Keep the returned comment ID to detect later activity.',
+            'Add a comment or triage-note to an issue by identifier (PON-159) or ID. Returns comment ID.',
          inputSchema: {
             issueId: z.string().min(1),
             body: z.string().min(1),
@@ -550,12 +478,10 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.issues.addComment, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_activity_after_triage',
       {
-         title: 'Detect activity after triage',
-         description:
-            'Report issue changes, comments, and artifacts created after a specific triage note.',
+         description: 'Report issue changes, comments, and artifacts after a triage note.',
          inputSchema: {
             issueId: z.string().min(1),
             triageNoteId: z.string().min(1),
@@ -565,12 +491,10 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.query(api.issues.activityAfterTriage, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_attach_issue_artifact',
       {
-         title: 'Attach issue artifact',
-         description:
-            'Link a research result, prototype, document, or other HTTP(S) artifact to an issue.',
+         description: 'Attach an HTTP(S) artifact to an issue by identifier or ID.',
          inputSchema: {
             issueId: z.string().min(1),
             title: z.string().min(1),
@@ -582,61 +506,59 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.issues.addArtifact, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_list_projects',
       {
-         description:
-            'List projects with latest update, effective health, and status/priority/attention options.',
+         description: 'List projects with latest update and effective health.',
          annotations: { readOnlyHint: true },
       },
       () =>
          run(async () => {
             const page = await convex.query(api.projects.page, {});
-            return {
-               ...page,
-               projects: page.projects.map((project) =>
-                  withEffectiveHealth(project, page.attentionOptions)
-               ),
-            };
+            return toCompactListProjectsJson(
+               page.projects.map((project) => withEffectiveHealth(project, page.attentionOptions))
+            );
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_get_project',
       {
-         description: 'Get a project with latest update, areas, and open issues by slug or ID.',
+         description:
+            'Get a project with update, areas, counts, all «Te toca», and active issues (omitted backlog/closed counts shown; pass includeBacklog/includeClosed to expand).',
          inputSchema: {
             projectSlug: z.string().min(1),
+            includeBacklog: z.boolean().optional(),
             includeClosed: z.boolean().optional(),
+            format: formatSchema,
          },
          annotations: { readOnlyHint: true },
       },
-      ({ projectSlug, includeClosed }) =>
+      ({ projectSlug, includeBacklog, includeClosed, format }) =>
          run(async () => {
-            const { project, attentionOptions } = await convex.query(api.projects.bySlug, {
+            const raw = await convex.query(api.projects.agentView, {
                projectSlug,
+               includeBacklog,
+               includeClosed,
             });
-            if (!project) throw new Error(`No project matches "${projectSlug}".`);
-            const [areas, issues] = await Promise.all([
-               convex.query(api.projects.areas, { projectId: project.id }),
-               convex.query(api.issues.search, { projectId: project.id }),
-            ]);
-            return {
-               project: withEffectiveHealth(project, attentionOptions),
-               areas: areas.map(({ id, name }) => ({ id, name })),
-               issues: includeClosed
-                  ? issues
-                  : issues.filter((issue) => !isResolvedIssueStatus(issue.status)),
+            if (!raw) throw new Error(`No project matches "${projectSlug}".`);
+            const view = {
+               projectSlug: raw.projectSlug,
+               project: withEffectiveHealth(raw.project, raw.attentionOptions),
+               areas: raw.areas,
+               counts: raw.counts,
+               issues: raw.issues,
+               omittedBacklog: raw.omittedBacklog,
+               omittedClosed: raw.omittedClosed,
             };
+            return format === 'json' ? view : formatProjectViewText(view);
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_create_project',
       {
-         title: 'Create a Triangle project',
-         description:
-            'Create a project. Use triangle_list_projects first to choose valid status and priority IDs.',
+         description: 'Create a project; returns one line with slug, key, status, health, and ID.',
          inputSchema: {
             name: z.string().min(1),
             status: z.string().min(1),
@@ -652,15 +574,18 @@ export function createTriangleMcpServer(
             iconValue: z.string().optional(),
          },
       },
-      (input) => run(() => convex.mutation(api.projects.create, input))
+      (input) =>
+         run(async () => {
+            const project = await convex.mutation(api.projects.create, input);
+            if (!project) throw new Error('Project could not be created.');
+            return `${project.slug} (${project.key}): ${project.status} | ${project.health} [id:${project.id}]`;
+         })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_update_project',
       {
-         title: 'Update a Triangle project',
-         description:
-            'Update any project field. Setting health directly (without a written update) resets its decay clock. Passing null clears description, subtitle, external URL, or target date.',
+         description: 'Update project fields; setting health resets decay; null clears optionals.',
          inputSchema: {
             projectId: z.string().min(1),
             status: z.string().min(1).optional(),
@@ -703,16 +628,17 @@ export function createTriangleMcpServer(
             }
 
             const page = await convex.query(api.projects.bySlug, { projectSlug: projectId });
-            return page.project ? withEffectiveHealth(page.project, page.attentionOptions) : null;
+            if (!page.project) return null;
+            const effective = withEffectiveHealth(page.project, page.attentionOptions);
+            return `${effective.slug} (${effective.key}): ${effective.status} | ${effective.health}`;
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_delete_project',
       {
-         title: 'Delete a Triangle project',
          description:
-            'Permanently delete a project with its updates and areas. mode "unlink" keeps its issues without a project; "withIssues" deletes them too. Confirm with the user first.',
+            'Permanently delete a project (mode "unlink" keeps issues, "withIssues" deletes them). Confirm first.',
          inputSchema: {
             projectId: z.string().min(1),
             mode: z.enum(['unlink', 'withIssues']),
@@ -722,12 +648,11 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.projects.deleteProject, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_create_project_update',
       {
-         title: 'Create a Triangle project update',
          description:
-            'Publish a dated project update. It sets the project health (and optionally its attention) and restarts the health decay clock. Write @area-name to mention a project area.',
+            'Publish a project update; resets health decay. Use @area-name to mention areas.',
          inputSchema: {
             projectId: z.string().min(1),
             health: healthSchema,
@@ -738,21 +663,20 @@ export function createTriangleMcpServer(
       (input) =>
          run(async () => {
             const areas = await convex.query(api.projects.areas, { projectId: input.projectId });
-            return convex.mutation(api.projects.createUpdate, {
+            const update = await convex.mutation(api.projects.createUpdate, {
                ...input,
                areaMentions: findAreaMentions(input.body, areas),
             });
+            return `update ${update.id}: ${update.health}`;
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_update_project_update',
       {
-         title: 'Edit a Triangle project update',
-         description:
-            'Edit an existing project update; its body is replaced in full. Editing the latest update also updates the project health and attention. Write @area-name to mention a project area.',
+         description: 'Replace an existing project update body, health, and optional attention.',
          inputSchema: {
-            projectId: z.string().min(1).describe('Project the update belongs to.'),
+            projectId: z.string().min(1),
             updateId: z.string().min(1),
             health: healthSchema,
             attention: z.string().min(1).optional(),
@@ -762,39 +686,43 @@ export function createTriangleMcpServer(
       ({ projectId, ...input }) =>
          run(async () => {
             const areas = await convex.query(api.projects.areas, { projectId });
-            return convex.mutation(api.projects.updateProjectUpdate, {
+            const update = await convex.mutation(api.projects.updateProjectUpdate, {
                ...input,
                areaMentions: findAreaMentions(input.body, areas),
             });
+            return `update ${update.id}: ${update.health}`;
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_add_issue_blocker',
       {
-         title: 'Add issue blocker',
-         description: 'Require blockerIssueId to be completed before blockedIssueId can start.',
+         description:
+            'Require blockerIssueId to finish before blockedIssueId (identifiers or IDs).',
          inputSchema: { blockedIssueId: z.string(), blockerIssueId: z.string() },
       },
       (input) => run(() => convex.mutation(api.issues.addBlocker, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_remove_issue_blocker',
       {
-         title: 'Remove issue blocker',
+         description: 'Remove a blocking relation between two issues (identifiers or IDs).',
          inputSchema: { blockedIssueId: z.string(), blockerIssueId: z.string() },
       },
       (input) => run(() => convex.mutation(api.issues.removeBlocker, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_create_label',
-      { title: 'Create label', inputSchema: { name: z.string().min(1), color: z.string().min(1) } },
+      {
+         description: 'Create a label.',
+         inputSchema: { name: z.string().min(1), color: z.string().min(1) },
+      },
       (input) => run(() => convex.mutation(api.labels.create, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_update_label',
       {
-         title: 'Update label',
+         description: 'Update a label.',
          inputSchema: {
             labelId: z.string(),
             name: z.string().optional(),
@@ -803,15 +731,15 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.labels.update, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_delete_label',
-      { title: 'Delete label', inputSchema: { labelId: z.string() } },
+      { description: 'Delete a label.', inputSchema: { labelId: z.string() } },
       (input) => run(() => convex.mutation(api.labels.remove, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_create_issue_status',
       {
-         title: 'Create issue status',
+         description: 'Create an issue status.',
          inputSchema: {
             name: z.string(),
             color: z.string(),
@@ -820,10 +748,10 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.issueStatuses.create, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_update_issue_status',
       {
-         title: 'Update issue status',
+         description: 'Update an issue status.',
          inputSchema: {
             id: z.string(),
             name: z.string().optional(),
@@ -833,30 +761,30 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.issueStatuses.update, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_delete_issue_status',
-      { title: 'Delete issue status', inputSchema: { id: z.string() } },
+      { description: 'Delete an issue status.', inputSchema: { id: z.string() } },
       (input) => run(() => convex.mutation(api.issueStatuses.remove, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_create_area',
       {
-         title: 'Create project area',
+         description: 'Create a project area.',
          inputSchema: { projectId: z.string(), name: z.string(), color: z.string() },
       },
       (input) => run(() => convex.mutation(api.projects.createArea, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_update_area',
       {
-         title: 'Update project area',
+         description: 'Update a project area.',
          inputSchema: { areaId: z.string(), name: z.string(), color: z.string() },
       },
       (input) => run(() => convex.mutation(api.projects.updateArea, input))
    );
-   catalog.registerTool(
+   registerTool(
       'triangle_delete_area',
-      { title: 'Delete project area', inputSchema: { areaId: z.string() } },
+      { description: 'Delete a project area.', inputSchema: { areaId: z.string() } },
       (input) => run(() => convex.mutation(api.projects.deleteArea, input))
    );
 
@@ -884,12 +812,11 @@ export function createTriangleMcpServer(
       },
    };
 
-   catalog.registerTool(
+   registerTool(
       'triangle_save_project_option',
       {
-         title: 'Create or edit a project option',
          description:
-            'Create (omit id) or edit (pass id) a project status, priority, or attention. Attentions also carry updateCadenceDays, which drives automatic health decay. Omitted fields keep their current value when editing.',
+            'Create (omit id) or edit (pass id) a project status, priority, or attention.',
          inputSchema: {
             kind: optionKindSchema,
             id: z.string().min(1).optional(),
@@ -925,24 +852,20 @@ export function createTriangleMcpServer(
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_delete_project_option',
       {
-         title: 'Delete a project option',
-         description:
-            'Delete a project status, priority, or attention. Options still used by projects (or issues, for priorities) are refused until reassigned.',
+         description: 'Delete an unused project status, priority, or attention.',
          inputSchema: { kind: optionKindSchema, id: z.string().min(1) },
          annotations: { destructiveHint: true },
       },
       ({ kind, id }) => run(() => convex.mutation(projectOptionApi[kind].remove, { id }))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_reorder_project_options',
       {
-         title: 'Reorder project options',
-         description:
-            'Set the order of project statuses, priorities, or attentions in lists (and list groups) or in board columns. Pass every option id in the desired order.',
+         description: 'Reorder project statuses, priorities, or attentions in list or board view.',
          inputSchema: {
             kind: optionKindSchema,
             view: z.enum(['list', 'board']),
@@ -953,75 +876,71 @@ export function createTriangleMcpServer(
          run(() => convex.mutation(projectOptionApi[kind].reorder, { view, ids }))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_reorder_areas',
       {
-         title: 'Reorder project areas',
+         description: 'Reorder project areas.',
          inputSchema: { projectId: z.string().min(1), areaIds: z.array(z.string().min(1)) },
       },
       (input) => run(() => convex.mutation(api.projects.reorderAreas, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_reorder_issue_statuses',
       {
-         title: 'Reorder issue statuses',
-         description: 'Pass every issue status id in the desired order.',
+         description: 'Reorder issue statuses by passing all status IDs.',
          inputSchema: { ids: z.array(z.string().min(1)).min(1) },
       },
       (input) => run(() => convex.mutation(api.issueStatuses.reorder, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_delete_issue',
       {
-         title: 'Delete a Triangle issue',
-         description:
-            'Permanently delete an issue with its comments, activity, artifacts, attachments, and relations. Prefer triangle_archive_issue unless the user asks to delete.',
+         description: 'Permanently delete an issue by identifier or ID; prefer archive_issue.',
          inputSchema: { issueId: z.string().min(1) },
          annotations: { destructiveHint: true },
       },
       (input) => run(() => convex.mutation(api.issues.remove, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_list_documents',
       {
-         title: 'List or search Triangle documents',
          description:
-            'Markdown documents without their body. source "triangle" is written here and editable; "repository" is read from the project\'s GitHub repository and is read-only. With query, searches titles and bodies.',
+            'List or search Markdown documents without bodies (triangle=editable, repository=read-only).',
          inputSchema: {
             query: z.string().min(1).optional(),
             projectId: z.string().min(1).optional(),
+            format: formatSchema,
          },
          annotations: { readOnlyHint: true },
       },
-      ({ query, projectId }) =>
-         run(() =>
-            query
-               ? convex.query(api.documents.search, { query, projectId })
-               : convex.query(api.documents.list, { projectId })
-         )
+      ({ query, projectId, format }) =>
+         run(async () => {
+            const docs = query
+               ? await convex.query(api.documents.search, { query, projectId })
+               : await convex.query(api.documents.list, { projectId });
+            return format === 'json' ? docs : formatDocumentListText(docs);
+         })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_get_document',
       {
-         title: 'Read a Triangle document',
          description:
-            'The Markdown body and linked issues. Pass its updatedAt as expectedUpdatedAt when saving.',
+            'Read a document Markdown body and linked issues; pass updatedAt as expectedUpdatedAt when saving.',
          inputSchema: { documentId: z.string().min(1) },
          annotations: { readOnlyHint: true },
       },
       (input) => run(() => convex.query(api.documents.get, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_save_document',
       {
-         title: 'Create or edit a Triangle document',
          description:
-            'Create (omit documentId; title and body are required) or edit a document, for plans, research, and notes that would not fit an issue. The title is shown apart, so leave it out of the body. body replaces the whole text: read the document first and pass its updatedAt as expectedUpdatedAt, so changes made meanwhile are not lost.',
+            'Create (omit documentId) or edit a document; body replaces full text and needs expectedUpdatedAt. Returns one line.',
          inputSchema: {
             documentId: z.string().min(1).optional(),
             title: z.string().min(1).optional(),
@@ -1032,46 +951,46 @@ export function createTriangleMcpServer(
       },
       ({ documentId, title, body, projectId, expectedUpdatedAt }) =>
          run(async () => {
-            if (!documentId) {
+            let savedId = documentId;
+            if (!savedId) {
                if (!title || body === undefined) {
                   throw new Error('title and body are required to create a document.');
                }
-               const id = await convex.mutation(api.documents.create, { title, body, projectId });
-               return convex.query(api.documents.get, { documentId: id });
+               savedId = await convex.mutation(api.documents.create, { title, body, projectId });
+            } else {
+               if (body !== undefined && expectedUpdatedAt === undefined) {
+                  throw new Error(
+                     'Pass expectedUpdatedAt from triangle_get_document to replace body.'
+                  );
+               }
+               await convex.mutation(api.documents.update, {
+                  documentId: savedId,
+                  title,
+                  body,
+                  projectId,
+                  expectedUpdatedAt,
+               });
             }
-            if (body !== undefined && expectedUpdatedAt === undefined) {
-               throw new Error(
-                  'Pass expectedUpdatedAt from triangle_get_document to replace body.'
-               );
-            }
-            await convex.mutation(api.documents.update, {
-               documentId,
-               title,
-               body,
-               projectId,
-               expectedUpdatedAt,
-            });
-            return convex.query(api.documents.get, { documentId });
+            const doc = await convex.query(api.documents.get, { documentId: savedId });
+            if (!doc) return `doc ${savedId}`;
+            return `doc ${doc.id} (${sanitizeInline(doc.title)}) | updatedAt:${doc.updatedAt}`;
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_delete_document',
       {
-         title: 'Delete a Triangle document',
-         description: 'Permanently delete a document written in Triangle.',
+         description: 'Permanently delete a Triangle document.',
          inputSchema: { documentId: z.string().min(1) },
          annotations: { destructiveHint: true },
       },
       (input) => run(() => convex.mutation(api.documents.remove, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_link_document',
       {
-         title: 'Link a document to an issue',
-         description:
-            'Link a document of either source to an issue, by id or identifier. linked: false removes the link.',
+         description: 'Link or unlink (linked:false) a document to an issue (id or identifier).',
          inputSchema: {
             documentId: z.string().min(1),
             issue: z.string().min(1),
@@ -1081,12 +1000,10 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.documents.setIssueLink, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_connect_repository',
       {
-         title: 'Connect a project to its GitHub repository',
-         description:
-            'Read the Markdown files of a repository (owner/name) as documents of the project, now and every hour. Repeating the same repository reads it again. null disconnects and removes those documents and their issue links from Triangle.',
+         description: 'Sync Markdown docs from a GitHub repo (owner/name) or null to disconnect.',
          inputSchema: {
             projectId: z.string().min(1),
             repository: z.string().min(1).nullable(),
@@ -1095,21 +1012,19 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.repositories.connect, input))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_list_experiments',
       {
-         title: 'List Triangle experiments',
+         description: 'List Triangle experiments.',
          annotations: { readOnlyHint: true },
       },
       () => run(() => convex.query(api.experiments.page, {}))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_save_experiment',
       {
-         title: 'Create or edit an experiment',
-         description:
-            'Create an experiment (omit experimentId; it starts as idea) or edit its title, description, project, or status. Passing null clears description or project.',
+         description: 'Create (omit experimentId) or edit an experiment; null clears optionals.',
          inputSchema: {
             experimentId: z.string().min(1).optional(),
             title: z.string().min(1).optional(),
@@ -1151,16 +1066,14 @@ export function createTriangleMcpServer(
                });
             }
             if (!experiment) throw new Error('Provide at least one experiment field to update.');
-            return experiment;
+            return `experiment ${experiment.id}: ${experiment.status} — ${sanitizeInline(experiment.title)}`;
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_promote_experiment',
       {
-         title: 'Promote an experiment to an issue',
-         description:
-            'Create a backlog issue from an experiment and mark the experiment completed. Promoting twice returns the existing link.',
+         description: 'Create a backlog issue from an experiment and mark it completed.',
          inputSchema: {
             experimentId: z.string().min(1),
             title: z.string().min(1),
@@ -1169,31 +1082,29 @@ export function createTriangleMcpServer(
          },
       },
       ({ experimentId, projectId, ...input }) =>
-         run(() =>
-            convex.mutation(api.experiments.promoteToIssue, {
+         run(async () => {
+            const promoted = await convex.mutation(api.experiments.promoteToIssue, {
                ...input,
                experimentId: experimentId as Id<'experiments'>,
                projectId: projectId as Id<'projects'> | null,
-            })
-         )
+            });
+            return `experiment ${promoted.id}: ${promoted.status}${promoted.issueIdentifier ? ` -> ${promoted.issueIdentifier}` : ''}`;
+         })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_list_issue_automations',
       {
-         title: 'List issue automations',
-         description: 'Rules that run when an issue moves between statuses.',
+         description: 'List status-transition issue automations.',
          annotations: { readOnlyHint: true },
       },
       () => run(() => convex.query(api.issueAutomations.list, {}))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_save_issue_automation',
       {
-         title: 'Create or edit an issue automation',
-         description:
-            'Create (omit automationId) or replace an automation: when an issue moves to toStatus (optionally only from fromStatus), run its actions. The only action today is removing a label.',
+         description: 'Create (omit automationId) or replace a status-transition label automation.',
          inputSchema: {
             automationId: z.string().min(1).optional(),
             name: z.string().min(1),
@@ -1204,25 +1115,26 @@ export function createTriangleMcpServer(
          },
       },
       ({ automationId, removeLabelIds, ...input }) =>
-         run(() => {
+         run(async () => {
             const actions = removeLabelIds.map((labelId) => ({
                type: 'removeLabel' as const,
                labelId: labelId as Id<'labels'>,
             }));
-            return automationId
-               ? convex.mutation(api.issueAutomations.update, {
+            const saved = automationId
+               ? await convex.mutation(api.issueAutomations.update, {
                     ...input,
                     automationId: automationId as Id<'issueAutomations'>,
                     actions,
                  })
-               : convex.mutation(api.issueAutomations.create, { ...input, actions });
+               : await convex.mutation(api.issueAutomations.create, { ...input, actions });
+            return `automation ${saved.id}: ${sanitizeInline(saved.name)} (${saved.enabled ? 'on' : 'off'})`;
          })
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_set_issue_automation_enabled',
       {
-         title: 'Enable or disable an issue automation',
+         description: 'Enable or disable an issue automation.',
          inputSchema: { automationId: z.string().min(1), enabled: z.boolean() },
       },
       ({ automationId, enabled }) =>
@@ -1234,10 +1146,10 @@ export function createTriangleMcpServer(
          )
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_delete_issue_automation',
       {
-         title: 'Delete an issue automation',
+         description: 'Delete an issue automation.',
          inputSchema: { automationId: z.string().min(1) },
          annotations: { destructiveHint: true },
       },
@@ -1249,23 +1161,19 @@ export function createTriangleMcpServer(
          )
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_get_preferences',
       {
-         title: 'Get Triangle view preferences',
-         description:
-            "Return the user's display and filter settings for issues and projects, pinned projects, and sidebar layout.",
+         description: 'Return view display, filter, pinned projects, and sidebar preferences.',
          annotations: { readOnlyHint: true },
       },
       () => run(() => convex.query(api.viewer.preferences, {}))
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_update_preferences',
       {
-         title: 'Configure Triangle views',
-         description:
-            "Change how the user's views look: issue and project display (view type, grouping, ordering, visible properties, empty groups), their filters, pinned projects, and the sidebar. Only the fields passed change; arrays replace the stored list. The UI updates live.",
+         description: 'Update live view display, filters, pinned projects, or sidebar layout.',
          inputSchema: {
             issueView: issueViewPatchSchema.optional(),
             issueFilters: issueFiltersPatchSchema.optional(),
@@ -1295,10 +1203,10 @@ export function createTriangleMcpServer(
          )
    );
 
-   catalog.registerTool(
+   registerTool(
       'triangle_update_profile',
       {
-         title: 'Update the Triangle profile',
+         description: 'Update the Triangle profile.',
          inputSchema: {
             name: z.string().min(1).optional(),
             avatarUrl: z.string().url().optional(),
@@ -1309,8 +1217,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.mutation(api.viewer.updateProfile, input))
    );
 
-   catalog.install();
-
+   install();
    return server;
 }
 

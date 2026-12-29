@@ -4,6 +4,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/s
 import {
    documentSummary,
    getDocumentContent,
+   preloadDocumentProjects,
    removeDocumentCompletely,
    saveDocumentContent,
    summarizeDocument,
@@ -107,7 +108,9 @@ export const list = query({
       const byPath = fromRepositories.toSorted((left, right) =>
          (left.repositoryFile?.path ?? '').localeCompare(right.repositoryFile?.path ?? '')
       );
-      return Promise.all([...written, ...byPath].map((item) => summarizeDocument(ctx, item)));
+      const combined = [...written, ...byPath];
+      const projectCache = await preloadDocumentProjects(ctx, combined);
+      return Promise.all(combined.map((item) => summarizeDocument(ctx, item, projectCache)));
    },
 });
 
@@ -138,10 +141,11 @@ export const search = query({
          .filter((document) => !args.projectId || document.projectId === args.projectId)
          .slice(0, MAX_FOUND);
 
+      const projectCache = await preloadDocumentProjects(ctx, matches);
       return Promise.all(
          matches.map(async (document) => {
             const [summary, content] = await Promise.all([
-               summarizeDocument(ctx, document),
+               summarizeDocument(ctx, document, projectCache),
                getDocumentContent(ctx, document._id),
             ]);
             return { ...summary, excerpt: excerptAround(content?.body ?? '', text) };
