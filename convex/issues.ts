@@ -708,58 +708,23 @@ export const detail = query({
 });
 
 // One flat row per issue, without descriptions: enough to choose issues, cheap for agents to read.
-// Loads only referenced projects, areas, labels, and relations to avoid full-table scans on filtered queries.
 async function summarizeIssues(ctx: QueryCtx, issues: Doc<'issues'>[]) {
-   if (issues.length === 0) return [];
-
-   const uniqueProjectIds = Array.from(
-      new Set(issues.flatMap((issue) => (issue.projectId ? [issue.projectId] : [])))
-   );
-   const uniqueAreaIds = Array.from(
-      new Set(issues.flatMap((issue) => (issue.areaId ? [issue.areaId] : [])))
-   );
-   const uniqueLabelIds = Array.from(new Set(issues.flatMap((issue) => issue.labelIds)));
-
-   const useIndexedRelations = issues.length <= 60;
-   const [projectDocs, areaDocs, labelDocs, relations, statusOptions] = await Promise.all([
-      Promise.all(uniqueProjectIds.map((id) => ctx.db.get(id))),
-      Promise.all(uniqueAreaIds.map((id) => ctx.db.get(id))),
-      Promise.all(uniqueLabelIds.map((id) => ctx.db.get(id))),
-      useIndexedRelations
-         ? Promise.all(
-              issues.map((issue) =>
-                 ctx.db
-                    .query('issueRelations')
-                    .withIndex('by_blocked', (q) => q.eq('blockedIssueId', issue._id))
-                    .collect()
-              )
-           ).then((groups) => groups.flat())
-         : ctx.db.query('issueRelations').collect(),
+   const [projects, areas, labels, relations, statusOptions] = await Promise.all([
+      ctx.db.query('projects').collect(),
+      ctx.db.query('projectAreas').collect(),
+      ctx.db.query('labels').collect(),
+      ctx.db.query('issueRelations').collect(),
       listIssueStatusOptions(ctx),
    ]);
    const resolvedStatuses = new Set([
       'archived',
       ...statusOptions.flatMap((option) => (option.type === 'completed' ? [option.id] : [])),
    ]);
-   const projectSlugs = new Map(
-      projectDocs
-         .filter((project): project is Doc<'projects'> => project !== null)
-         .map((project) => [project._id, project.slug])
-   );
-   const areaNames = new Map(
-      areaDocs
-         .filter((area): area is Doc<'projectAreas'> => area !== null)
-         .map((area) => [area._id, area.name])
-   );
-   const labelNames = new Map(
-      labelDocs
-         .filter((label): label is Doc<'labels'> => label !== null)
-         .map((label) => [label._id, label.name])
-   );
+   const projectSlugs = new Map(projects.map((project) => [project._id, project.slug]));
+   const areaNames = new Map(areas.map((area) => [area._id, area.name]));
+   const labelNames = new Map(labels.map((label) => [label._id, label.name]));
    const known = new Map(issues.map((issue) => [issue._id, issue]));
-   const related = useIndexedRelations
-      ? relations
-      : relations.filter((relation) => known.has(relation.blockedIssueId));
+   const related = relations.filter((relation) => known.has(relation.blockedIssueId));
    const missingIds = new Set(
       [
          ...related.map((relation) => relation.blockerIssueId),
@@ -886,16 +851,34 @@ export const executionPath = query({
          )
       );
 
-      const objectiveList = objectiveDocs.filter((doc): doc is Doc<'issues'> => doc !== null);
+      // Load full execution context (description, comments, artifacts, documents) for every
+      // objective AND every currently ready prerequisite, so agents never need a follow-up
+      // triangle_get_issue call to start work on either the objective or its unblocked blocker.
+      const completedStatuses = new Set(
+         statusOptions.flatMap((status) => (status.type === 'completed' ? [status.id] : []))
+      );
+      const isReadyNode = (doc: Doc<'issues'>) =>
+         !completedStatuses.has(doc.status) &&
+         (blockedByEdges.get(doc._id) ?? []).every((blockerId) => {
+            const blocker = issueMap.get(blockerId);
+            return !blocker || completedStatuses.has(blocker.status);
+         });
+      const richContextIds = new Set<Id<'issues'>>();
+      for (const doc of nodes) {
+         if (objectiveIds.has(doc._id) || isReadyNode(doc)) {
+            richContextIds.add(doc._id);
+         }
+      }
+      const richContextDocs = nodes.filter((doc) => richContextIds.has(doc._id));
       const [
          projectDocs,
          areaDocs,
          labelDocs,
          parentDocs,
          subissueGroups,
-         objectiveComments,
-         objectiveArtifacts,
-         objectiveDocuments,
+         contextComments,
+         contextArtifacts,
+         contextDocuments,
       ] = await Promise.all([
          Promise.all(uniqueProjectIds.map((id) => ctx.db.get(id))),
          Promise.all(uniqueAreaIds.map((id) => ctx.db.get(id))),
@@ -910,7 +893,7 @@ export const executionPath = query({
             )
          ),
          Promise.all(
-            objectiveList.map((doc) =>
+            richContextDocs.map((doc) =>
                ctx.db
                   .query('issueComments')
                   .withIndex('by_issue_createdAt', (q) => q.eq('issueId', doc._id))
@@ -918,20 +901,20 @@ export const executionPath = query({
             )
          ),
          Promise.all(
-            objectiveList.map((doc) =>
+            richContextDocs.map((doc) =>
                ctx.db
                   .query('issueArtifacts')
                   .withIndex('by_issue_createdAt', (q) => q.eq('issueId', doc._id))
                   .collect()
             )
          ),
-         Promise.all(objectiveList.map((doc) => listIssueDocuments(ctx, doc._id))),
+         Promise.all(richContextDocs.map((doc) => listIssueDocuments(ctx, doc._id))),
       ]);
 
-      const commentsByObjective = new Map(
-         objectiveList.map((doc, index) => [
+      const commentsByIssue = new Map(
+         richContextDocs.map((doc, index) => [
             doc._id,
-            objectiveComments[index]!.map((comment) => ({
+            contextComments[index]!.map((comment) => ({
                authorId: comment.authorId,
                kind: comment.kind,
                body: comment.body,
@@ -939,10 +922,10 @@ export const executionPath = query({
             })),
          ])
       );
-      const artifactsByObjective = new Map(
-         objectiveList.map((doc, index) => [
+      const artifactsByIssue = new Map(
+         richContextDocs.map((doc, index) => [
             doc._id,
-            objectiveArtifacts[index]!.map((artifact) => ({
+            contextArtifacts[index]!.map((artifact) => ({
                kind: artifact.kind,
                title: artifact.title,
                url: artifact.url,
@@ -950,10 +933,10 @@ export const executionPath = query({
             })),
          ])
       );
-      const documentsByObjective = new Map(
-         objectiveList.map((doc, index) => [
+      const documentsByIssue = new Map(
+         richContextDocs.map((doc, index) => [
             doc._id,
-            objectiveDocuments[index]!.map((document) => ({
+            contextDocuments[index]!.map((document) => ({
                id: document.id,
                title: document.title,
                path: document.path,
@@ -1017,21 +1000,21 @@ export const executionPath = query({
                   status: blocked.status,
                }));
 
-            const isObjective = objectiveIds.has(doc._id);
+            const hasRichContext = richContextIds.has(doc._id);
             return {
                id: doc._id,
                identifier: doc.identifier,
                title: doc.title,
-               // Objectives carry full execution context (description, comments, artifacts, documents)
+               // Objectives and ready prerequisites carry full execution context
                // so agents do not need a redundant follow-up triangle_get_issue call.
-               description: isObjective ? toNullable(doc.description) : null,
+               description: hasRichContext ? toNullable(doc.description) : null,
                status: doc.status,
                priority: doc.priority,
                assigneeId: toNullable(doc.assigneeId),
                estimatedHours: toNullable(doc.estimatedHours),
                dueDate: doc.dueDate ? nowIso(doc.dueDate) : null,
                ...(doc.humanAction ? { humanAction: doc.humanAction } : {}),
-               ...(isObjective && doc.resolution ? { resolution: doc.resolution } : {}),
+               ...(hasRichContext && doc.resolution ? { resolution: doc.resolution } : {}),
                project: project
                   ? { id: project._id, name: project.name, slug: project.slug }
                   : null,
@@ -1046,11 +1029,11 @@ export const executionPath = query({
                subissues,
                blockedBy,
                blocks,
-               ...(isObjective
+               ...(hasRichContext
                   ? {
-                       comments: commentsByObjective.get(doc._id) ?? [],
-                       artifacts: artifactsByObjective.get(doc._id) ?? [],
-                       documents: documentsByObjective.get(doc._id) ?? [],
+                       comments: commentsByIssue.get(doc._id) ?? [],
+                       artifacts: artifactsByIssue.get(doc._id) ?? [],
+                       documents: documentsByIssue.get(doc._id) ?? [],
                     }
                   : {}),
             };
@@ -1091,63 +1074,12 @@ export const search = query({
             throw new Error(`${name} must be ISO 8601.`);
       }
 
-      const projectId = input.projectId ? (input.projectId as Id<'projects'>) : undefined;
-      let candidates: Doc<'issues'>[];
-      if (projectId && statusList.length > 0) {
-         candidates = (
-            await Promise.all(
-               statusList.map((status) =>
-                  ctx.db
-                     .query('issues')
-                     .withIndex('by_project_status', (q) =>
-                        q.eq('projectId', projectId).eq('status', status)
-                     )
-                     .collect()
-               )
-            )
-         ).flat();
-      } else if (projectId && (updatedAfter !== undefined || updatedBefore !== undefined)) {
-         candidates = await ctx.db
-            .query('issues')
-            .withIndex('by_project_updatedAt', (q) => {
-               const scoped = q.eq('projectId', projectId);
-               if (updatedAfter !== undefined && updatedBefore !== undefined) {
-                  return scoped.gt('updatedAt', updatedAfter).lt('updatedAt', updatedBefore);
-               }
-               if (updatedAfter !== undefined) return scoped.gt('updatedAt', updatedAfter);
-               return scoped.lt('updatedAt', updatedBefore!);
-            })
-            .collect();
-      } else if (statusList.length > 0) {
-         candidates = (
-            await Promise.all(
-               statusList.map((status) =>
-                  ctx.db
-                     .query('issues')
-                     .withIndex('by_status', (q) => q.eq('status', status))
-                     .collect()
-               )
-            )
-         ).flat();
-      } else if (updatedAfter !== undefined || updatedBefore !== undefined) {
-         candidates = await ctx.db
-            .query('issues')
-            .withIndex('by_updatedAt', (q) => {
-               if (updatedAfter !== undefined && updatedBefore !== undefined) {
-                  return q.gt('updatedAt', updatedAfter).lt('updatedAt', updatedBefore);
-               }
-               if (updatedAfter !== undefined) return q.gt('updatedAt', updatedAfter);
-               return q.lt('updatedAt', updatedBefore!);
-            })
-            .collect();
-      } else if (projectId) {
-         candidates = await ctx.db
-            .query('issues')
-            .withIndex('by_project', (q) => q.eq('projectId', projectId))
-            .collect();
-      } else {
-         candidates = await ctx.db.query('issues').withIndex('by_rank').collect();
-      }
+      const candidates = await (input.projectId
+         ? ctx.db
+              .query('issues')
+              .withIndex('by_project', (q) => q.eq('projectId', input.projectId as Id<'projects'>))
+              .collect()
+         : ctx.db.query('issues').withIndex('by_rank').collect());
 
       const matches = candidates
          .filter(
@@ -1170,47 +1102,39 @@ export const search = query({
 export const globalSearch = query({
    args: { query: v.string() },
    handler: async (ctx, { query: rawQuery }) => {
-      const trimmed = rawQuery.trim();
-      const queryLower = trimmed.toLowerCase();
-      if (!queryLower) return { issues: [], projects: [] };
+      const query = rawQuery.trim().toLowerCase();
+      if (!query) return { issues: [], projects: [] };
 
-      const [byIdentifier, byTitle, projects] = await Promise.all([
-         ctx.db
-            .query('issues')
-            .withIndex('by_identifier', (q) => q.eq('identifier', trimmed.toUpperCase()))
-            .unique(),
-         ctx.db
-            .query('issues')
-            .withSearchIndex('search_title', (q) => q.search('title', trimmed))
-            .take(12),
+      const [issues, projects] = await Promise.all([
+         ctx.db.query('issues').collect(),
          ctx.db.query('projects').collect(),
       ]);
       const projectById = new Map(projects.map((project) => [project._id, project]));
-      const seen = new Set<Id<'issues'>>();
-      const matchedIssues: Doc<'issues'>[] = [];
-      for (const issue of [byIdentifier, ...byTitle]) {
-         if (!issue || seen.has(issue._id)) continue;
-         seen.add(issue._id);
-         matchedIssues.push(issue);
-      }
 
       return {
-         issues: matchedIssues.slice(0, 12).map((issue) => {
-            const project = issue.projectId ? projectById.get(issue.projectId) : undefined;
-            return {
-               id: issue._id,
-               identifier: issue.identifier,
-               title: issue.title,
-               project: project
-                  ? { id: project._id, name: project.name, slug: project.slug }
-                  : null,
-            };
-         }),
+         issues: issues
+            .filter(
+               (issue) =>
+                  issue.identifier.toLowerCase().includes(query) ||
+                  issue.title.toLowerCase().includes(query)
+            )
+            .slice(0, 12)
+            .map((issue) => {
+               const project = issue.projectId ? projectById.get(issue.projectId) : undefined;
+               return {
+                  id: issue._id,
+                  identifier: issue.identifier,
+                  title: issue.title,
+                  project: project
+                     ? { id: project._id, name: project.name, slug: project.slug }
+                     : null,
+               };
+            }),
          projects: projects
             .filter(
                (project) =>
-                  project.name.toLowerCase().includes(queryLower) ||
-                  project.key.toLowerCase().includes(queryLower)
+                  project.name.toLowerCase().includes(query) ||
+                  project.key.toLowerCase().includes(query)
             )
             .slice(0, 8)
             .map((project) => ({
