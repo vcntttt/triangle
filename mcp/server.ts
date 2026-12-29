@@ -994,7 +994,7 @@ export function createTriangleMcpServer(
             body: z
                .string()
                .optional()
-               .describe('Markdown; starts with the content, no title or date.'),
+               .describe('Markdown; no title or date. Embed any screenshots.'),
             charts: z
                .array(z.object({ name: z.string(), html: z.string() }))
                .optional()
