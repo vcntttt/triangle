@@ -1,10 +1,9 @@
 'use client';
 
 import { useState } from 'react';
-import { format } from 'date-fns';
-import { ArrowUp, Check, MessageSquare } from 'lucide-react';
+import { ArrowUp, Check } from 'lucide-react';
 import { toast } from 'sonner';
-import { AuthorAvatar, AuthorSource, resolveAuthor } from '@/components/common/author';
+import { authorName, AuthorSignature, RelativeTime } from '@/components/common/author';
 import { MarkdownContent } from '@/components/common/issues/markdown-content';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -12,6 +11,7 @@ import { usePendingAction } from '@/hooks/use-pending-action';
 import { useViewerUser } from '@/hooks/use-viewer-user';
 import { groupThreads, type AgentSource } from '@/lib/authorship';
 import { getErrorMessage } from '@/lib/error-message';
+import { parseMarkdown, plainText } from '@/lib/markdown-outline';
 import { useCommentCommands } from '@/src/data/comments';
 
 interface Comment {
@@ -51,33 +51,28 @@ function CommentComposer({
       });
 
    return (
-      <div className="min-w-0 flex-1 space-y-2">
-         <Textarea
-            autoFocus={Boolean(onCancel)}
-            value={body}
-            onChange={(event) => setBody(event.target.value)}
-            onKeyDown={(event) => {
-               if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                  event.preventDefault();
-                  void send();
-               }
-               if (event.key === 'Escape' && onCancel && !body.trim()) onCancel();
-            }}
-            placeholder={placeholder}
-            aria-label={placeholder}
-            rows={onCancel ? 2 : 3}
-            className="min-h-0 resize-none rounded-lg border bg-card px-3.5 py-3 text-sm leading-relaxed"
-         />
-         <div className="flex items-center justify-end gap-1">
-            {onCancel ? (
-               <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
-                  Cancel
-               </Button>
-            ) : null}
+      <div className="space-y-1.5">
+         <div className="flex items-end gap-1 rounded-lg bg-muted p-1 pl-3 transition-shadow focus-within:ring-2 focus-within:ring-ring">
+            <Textarea
+               autoFocus={Boolean(onCancel)}
+               value={body}
+               onChange={(event) => setBody(event.target.value)}
+               onKeyDown={(event) => {
+                  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                     event.preventDefault();
+                     void send();
+                  }
+                  if (event.key === 'Escape' && onCancel && !body.trim()) onCancel();
+               }}
+               placeholder={placeholder}
+               aria-label={placeholder}
+               rows={1}
+               className="field-sizing-content max-h-60 min-h-0 flex-1 resize-none rounded-none border-none bg-transparent px-0 py-1.5 text-sm leading-5 shadow-none focus-visible:ring-0 dark:bg-transparent"
+            />
             <Button
-               variant="secondary"
+               variant="ghost"
                size="icon"
-               className="size-7"
+               className="size-8 shrink-0"
                disabled={!body.trim() || isSending}
                onClick={() => void send()}
                aria-label="Send comment"
@@ -86,29 +81,33 @@ function CommentComposer({
                <ArrowUp className="size-4" />
             </Button>
          </div>
+         {onCancel ? (
+            <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
+               Cancel
+            </Button>
+         ) : null}
       </div>
    );
 }
 
 function CommentItem({ comment, isOutdated }: { comment: Comment; isOutdated: boolean }) {
-   const author = resolveAuthor(comment.authorId, useViewerUser());
    return (
-      <div className="flex gap-3">
-         <AuthorAvatar author={author} />
-         <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
-               <span className="font-medium">{author.name}</span>
-               <span className="text-xs text-muted-foreground" suppressHydrationWarning>
-                  {format(new Date(comment.createdAt), 'MMM dd, yyyy h:mm a')}
-                  {isOutdated ? (
-                     <span title="The document changed after this comment"> · earlier version</span>
-                  ) : null}
-               </span>
-            </div>
-            <AuthorSource source={comment.source} />
-            <div className="mt-1">
-               <MarkdownContent content={comment.body} variant="comment" />
-            </div>
+      <div>
+         <div className="flex flex-wrap items-center gap-x-2 text-[13px]">
+            <AuthorSignature
+               actorId={comment.authorId}
+               source={comment.source}
+               createdAt={comment.createdAt}
+            />
+            <span className="text-xs text-muted-foreground">
+               <RelativeTime value={comment.createdAt} />
+               {isOutdated ? (
+                  <span title="The document changed after this comment"> · earlier version</span>
+               ) : null}
+            </span>
+         </div>
+         <div className="mt-1">
+            <MarkdownContent content={comment.body} variant="comment" />
          </div>
       </div>
    );
@@ -145,15 +144,13 @@ function Thread({
             type="button"
             onClick={() => setIsExpanded(true)}
             aria-expanded={false}
-            className="flex w-full min-w-0 items-center gap-3 rounded-md text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className="flex w-full min-w-0 items-center gap-2 rounded-md text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
          >
-            <span className="flex size-8 shrink-0 items-center justify-center">
-               <Check className="size-4" />
-            </span>
+            <Check className="size-3.5 shrink-0" />
             <span className="shrink-0">
-               Resolved by {resolveAuthor(root.resolved.actorId, viewer).name}
+               Resolved by {authorName(root.resolved.actorId, viewer)}
             </span>
-            <span className="truncate">{root.body}</span>
+            <span className="truncate">{plainText(parseMarkdown(root.body))}</span>
          </button>
       );
    }
@@ -164,34 +161,30 @@ function Thread({
    return (
       <div className="group/thread space-y-3">
          <CommentItem comment={root} isOutdated={isOutdated(root)} />
-         <div className="space-y-3 pl-11">
+         <div className="space-y-3 pl-5">
             {replies.map((reply) => (
                <CommentItem key={reply.id} comment={reply} isOutdated={isOutdated(reply)} />
             ))}
-            {isReplying ? (
-               <CommentComposer
-                  placeholder="Write a reply..."
-                  onCancel={() => setIsReplying(false)}
-                  onSubmit={async (body) => {
-                     await onAdd({ body, replyTo: root.id });
-                     setIsReplying(false);
-                  }}
-               />
-            ) : (
-               <div className="-ml-2 flex gap-1 text-muted-foreground transition-opacity duration-150 focus-within:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover/thread:opacity-100 pointer-fine:focus-within:opacity-100">
-                  <Button variant="ghost" size="xs" onClick={() => setIsReplying(true)}>
-                     Reply
-                  </Button>
-                  <Button
-                     variant="ghost"
-                     size="xs"
-                     onClick={() => void setResolved(!root.resolved)}
-                  >
-                     {root.resolved ? 'Reopen' : 'Resolve'}
-                  </Button>
-               </div>
-            )}
          </div>
+         {isReplying ? (
+            <CommentComposer
+               placeholder="Write a reply..."
+               onCancel={() => setIsReplying(false)}
+               onSubmit={async (body) => {
+                  await onAdd({ body, replyTo: root.id });
+                  setIsReplying(false);
+               }}
+            />
+         ) : (
+            <div className="-ml-2 flex gap-1 text-muted-foreground transition-opacity duration-150 focus-within:opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover/thread:opacity-100 pointer-fine:focus-within:opacity-100">
+               <Button variant="ghost" size="xs" onClick={() => setIsReplying(true)}>
+                  Reply
+               </Button>
+               <Button variant="ghost" size="xs" onClick={() => void setResolved(!root.resolved)}>
+                  {root.resolved ? 'Reopen' : 'Resolve'}
+               </Button>
+            </div>
+         )}
       </div>
    );
 }
@@ -207,20 +200,15 @@ export function CommentThreads({
    revision?: string;
    onAdd: AddComment;
 }) {
-   const viewer = useViewerUser();
    return (
-      <section className="space-y-3 pt-4">
+      <section className="space-y-3">
          <h2 className="text-xs font-medium text-muted-foreground">
-            <MessageSquare className="-mt-0.5 inline-block size-3.5" /> Comments{' '}
-            {comments.length > 0 && <span>({comments.length})</span>}
+            Comments
+            {comments.length > 0 ? (
+               <span className="ml-1 font-normal tabular-nums">{comments.length}</span>
+            ) : null}
          </h2>
-         <div className="flex gap-3">
-            <AuthorAvatar author={viewer} />
-            <CommentComposer
-               placeholder="Write a comment..."
-               onSubmit={(body) => onAdd({ body })}
-            />
-         </div>
+         <CommentComposer placeholder="Write a comment..." onSubmit={(body) => onAdd({ body })} />
          {comments.length > 0 && (
             <div className="space-y-5 pt-2">
                {groupThreads(comments).map(({ root, replies }) => (

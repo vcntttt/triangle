@@ -66,7 +66,7 @@ import { issueDetailQuery, useIssueCommands } from '@/src/data/issues';
 import { MarkdownContent } from './markdown-content';
 import { IssueDependencyFlow } from './issue-dependencies';
 import { IssueHumanAction } from './issue-human-action';
-import { AuthorAvatar, AuthorSource, resolveAuthor } from '@/components/common/author';
+import { AuthorSignature, RelativeTime } from '@/components/common/author';
 import { CommentThreads } from '@/components/common/comment-threads';
 import { VersionHistory } from '@/components/common/version-history';
 
@@ -905,25 +905,28 @@ export function IssueDetail({
 
                   {!expanded ? dependencyFlow : null}
 
-                  <CommentThreads
-                     key={presentationIssue.id}
-                     comments={comments}
-                     onAdd={(input) => addIssueComment({ issueId: presentationIssue.id, ...input })}
-                  />
+                  <div className="pt-4">
+                     <CommentThreads
+                        key={presentationIssue.id}
+                        comments={comments}
+                        onAdd={(input) =>
+                           addIssueComment({ issueId: presentationIssue.id, ...input })
+                        }
+                     />
+                  </div>
 
                   <section className="pt-4">
                      <details className="group" open>
                         <summary className="flex cursor-pointer list-none items-center justify-between rounded-md text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
                            <span>
                               <Activity className="-mt-0.5 mr-1.5 inline-block size-3.5" /> Activity{' '}
-                              <span className="text-muted-foreground/70">({activity.length})</span>
+                              <span className="text-muted-foreground">({activity.length})</span>
                            </span>
                            <ChevronDown className="size-4 transition-transform group-open:rotate-180" />
                         </summary>
 
                         <div className="relative mt-4 space-y-0.5 border-l border-border/70 pl-5">
                            {activity.map((event) => {
-                              const author = resolveAuthor(event.actorId, currentUser);
                               const hasValueChange =
                                  event.fromValue !== null || event.toValue !== null;
 
@@ -933,12 +936,14 @@ export function IssueDetail({
                                        className="absolute -left-[1.58rem] top-3 size-2 rounded-full border-2 border-background bg-muted-foreground/60"
                                        aria-hidden="true"
                                     />
-                                    <AuthorAvatar author={author} className="size-6" />
                                     <div className="min-w-0 flex-1 text-xs leading-5">
-                                       <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-                                          <span className="font-medium text-foreground">
-                                             {author.name}
-                                          </span>
+                                       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                          <AuthorSignature
+                                             actorId={event.actorId}
+                                             source={event.source}
+                                             createdAt={event.createdAt}
+                                             className="text-foreground"
+                                          />
                                           <span className="text-muted-foreground">
                                              {activityCopy[event.type] ?? event.message}
                                           </span>
@@ -957,17 +962,10 @@ export function IssueDetail({
                                                 View changes
                                              </button>
                                           )}
-                                          <span
-                                             className="text-muted-foreground/70"
-                                             suppressHydrationWarning
-                                          >
-                                             ·{' '}
-                                             {format(
-                                                new Date(event.createdAt),
-                                                'MMM dd, yyyy h:mm a'
-                                             )}
-                                          </span>
-                                          <AuthorSource source={event.source} />
+                                          <RelativeTime
+                                             value={event.createdAt}
+                                             className="text-muted-foreground"
+                                          />
                                        </div>
                                     </div>
                                  </div>
@@ -981,7 +979,7 @@ export function IssueDetail({
                      <div className="text-xs font-medium text-muted-foreground">
                         Sub-issues
                         {presentationIssue.subissues.length > 0 && (
-                           <span className="text-muted-foreground/70">
+                           <span className="text-muted-foreground">
                               {' '}
                               ({presentationIssue.subissues.length})
                            </span>

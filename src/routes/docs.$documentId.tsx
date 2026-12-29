@@ -3,14 +3,21 @@ import { createFileRoute, Link } from '@tanstack/react-router';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { DocumentEditor } from '@/components/common/documents/document-editor';
 import { DocumentActions, DocumentView } from '@/components/common/documents/document-view';
+import { initialPanelState } from '@/components/common/documents/document-panel';
 import { DocumentHeader } from '@/components/layout/headers/document-header';
 import MainLayout from '@/components/layout/main-layout';
 import { Button } from '@/components/ui/button';
-import { documentQuery, useDocumentCommands } from '@/src/data/documents';
+import { documentListQuery, documentQuery, useDocumentCommands } from '@/src/data/documents';
 
 export const Route = createFileRoute('/docs/$documentId')({
-   loader: ({ context, params }) =>
-      context.queryClient.ensureQueryData(documentQuery(params.documentId)),
+   loader: async ({ context: { queryClient }, params }) => {
+      const document = await queryClient.ensureQueryData(documentQuery(params.documentId));
+      // Its neighbours, for the sidebar and for the links between them.
+      if (document?.project) {
+         await queryClient.ensureQueryData(documentListQuery(document.project.id));
+      }
+      return { title: document?.title };
+   },
    head: ({ loaderData }) => ({
       meta: [{ title: `${loaderData?.title ?? 'Document'} | Triangle` }],
    }),
@@ -21,6 +28,7 @@ function DocumentPage() {
    const { documentId } = Route.useParams();
    const { data: document } = useSuspenseQuery(documentQuery(documentId));
    const { updateDocument } = useDocumentCommands();
+   const [panel, setPanel] = useState(initialPanelState);
    // The version being edited, so changes that arrive meanwhile do not replace the draft.
    const [editing, setEditing] = useState<typeof document>(null);
 
@@ -70,11 +78,18 @@ function DocumentPage() {
             <DocumentHeader
                project={document.project}
                title={document.title}
-               actions={<DocumentActions document={document} onEdit={() => setEditing(document)} />}
+               actions={
+                  <DocumentActions
+                     document={document}
+                     onEdit={() => setEditing(document)}
+                     panel={panel}
+                     onPanelChange={setPanel}
+                  />
+               }
             />
          }
       >
-         <DocumentView document={document} />
+         <DocumentView document={document} panel={panel} onPanelChange={setPanel} />
       </MainLayout>
    );
 }

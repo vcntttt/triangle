@@ -7,6 +7,32 @@ export function describeModel(source: AgentSource) {
    return [source.model, source.effort].filter(Boolean).join(' · ');
 }
 
+export type ModelVendor = 'claude' | 'openai' | 'other';
+
+export function modelVendor(model: string): ModelVendor {
+   if (/claude/i.test(model)) return 'claude';
+   if (/gpt|codex/i.test(model)) return 'openai';
+   return 'other';
+}
+
+const capitalize = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
+// «claude-opus-5-6» → «Opus 5.6», «gpt-6.3-astra» → «GPT-6.3 Astra». Names it does not know stay
+// as they came.
+export function modelName(model: string) {
+   const id = (model.split('/').at(-1) ?? model).replace(/\[.*\]$/, '').replace(/-\d{8}$/, '');
+   const words = id.split('-');
+   if (words[0] === 'claude') {
+      const version = words.slice(1).filter((word) => /^\d+$/.test(word));
+      const family = words.slice(1).filter((word) => !/^\d+$/.test(word));
+      return [...family.map(capitalize), version.join('.')].filter(Boolean).join(' ') || id;
+   }
+   if (words[0] === 'gpt' && words[1]) {
+      return [`GPT-${words[1]}`, ...words.slice(2).map(capitalize)].join(' ');
+   }
+   return id;
+}
+
 // Groups answers under the comment that opened their thread, keeping the order they came in.
 export function groupThreads<Comment extends { id?: string; replyTo?: string | null }>(
    comments: Comment[]

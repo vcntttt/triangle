@@ -86,6 +86,10 @@
          {
             "files": ["components/common/projects/project-detail-overview.tsx"],
             "rules": ["react-doctor/no-giant-component"]
+         },
+         {
+            "files": ["components/common/issues/markdown-content.tsx"],
+            "rules": ["react-doctor/no-array-index-as-key"]
          }
       ]
    }

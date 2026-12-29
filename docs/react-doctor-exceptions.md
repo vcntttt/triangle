@@ -305,3 +305,22 @@ Accepted risk:
 
 The state is local to a small editing widget and does not affect broader page
 state.
+
+### `react-doctor/no-array-index-as-key`
+
+Files:
+
+- `components/common/issues/markdown-content.tsx`
+
+Reason:
+
+The blocks of a parsed text have no identity of their own: they are never reordered, and an edit
+produces a new list. Their position is the only stable key.
+
+Future resolution:
+
+None planned while the text is rendered as a whole.
+
+Accepted risk:
+
+Blocks hold no state worth keeping except the "copied" mark of a code block.

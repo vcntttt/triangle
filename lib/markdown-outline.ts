@@ -1,63 +1,65 @@
+import { lexer, type Token, type TokensList } from 'marked';
+
 export interface MarkdownHeading {
    id: string;
    text: string;
    level: number;
 }
 
-export function slugifyHeading(value: string) {
-   return (
-      value
+// Metadata some repository files open with. It has to start with a key, because a document can
+// also open with a thematic break.
+const frontMatter =
+   /^\uFEFF?---[ \t]*\r?\n\w[\w-]*[ \t]*:.*\r?\n(?:(?:\w[\w-]*[ \t]*:|[ \t#-]).*\r?\n|\r?\n)*?---[ \t]*(?:\r?\n|$)/;
+
+export function stripFrontMatter(markdown: string) {
+   return markdown.replace(frontMatter, '');
+}
+
+// The outline and the body read the same text, and Bun takes around half a second on the longest
+// documents, so the server keeps the last ones it parsed.
+const parsedDocuments = new Map<string, TokensList>();
+const maxParsedDocuments = 50;
+
+export function parseMarkdown(markdown: string) {
+   const known = parsedDocuments.get(markdown);
+   if (known) return known;
+   const tokens = lexer(stripFrontMatter(markdown));
+   const [oldest] = parsedDocuments.keys();
+   if (parsedDocuments.size >= maxParsedDocuments && oldest !== undefined) {
+      parsedDocuments.delete(oldest);
+   }
+   parsedDocuments.set(markdown, tokens);
+   return tokens;
+}
+
+export function plainText(tokens: Token[]): string {
+   return tokens
+      .map((token) => {
+         if (token.type === 'html') return '';
+         if ('tokens' in token && token.tokens) return plainText(token.tokens);
+         return 'text' in token ? token.text : '';
+      })
+      .join('');
+}
+
+// Same anchors as GitHub, so the links inside a repository document keep working here.
+export function getHeadingId(text: string, occurrences: Map<string, number>) {
+   const base =
+      text
          .toLowerCase()
          .trim()
-         .replace(/[`*~]/g, '')
-         .replace(/[^\p{L}\p{N}_\s-]/gu, '')
-         .replace(/\s+/g, '-')
-         .replace(/-+/g, '-')
-         .replace(/^-+|-+$/g, '') || 'section'
-   );
-}
-
-export function getHeadingId(value: string, occurrences: Map<string, number>) {
-   const base = slugifyHeading(value);
+         .replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, '')
+         .replace(/\s/g, '-') || 'section';
    const count = occurrences.get(base) ?? 0;
    occurrences.set(base, count + 1);
-   return count === 0 ? base : `${base}-${count + 1}`;
+   return count === 0 ? base : `${base}-${count}`;
 }
 
-export function extractMarkdownHeadings(content: string): MarkdownHeading[] {
+export function extractMarkdownHeadings(markdown: string): MarkdownHeading[] {
    const occurrences = new Map<string, number>();
-   const headings: MarkdownHeading[] = [];
-   const lines = content.replace(/\r\n?/g, '\n').split('\n');
-   let fenceMarker: string | null = null;
-
-   // Mirrors the fence handling in components/common/issues/markdown-content.tsx
-   // so the outline only includes headings that exist in the rendered DOM.
-   for (const line of lines) {
-      if (fenceMarker) {
-         const closingFence = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
-         if (
-            closingFence &&
-            closingFence[1][0] === fenceMarker[0] &&
-            closingFence[1].length >= fenceMarker.length
-         ) {
-            fenceMarker = null;
-         }
-         continue;
-      }
-
-      const fencedCode = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-      if (fencedCode) {
-         fenceMarker = fencedCode[1];
-         continue;
-      }
-
-      const heading = line.trim().match(/^(#{1,6})\s+(.+)$/);
-      if (!heading) continue;
-      headings.push({
-         id: getHeadingId(heading[2], occurrences),
-         text: heading[2],
-         level: heading[1].length,
-      });
-   }
-   return headings;
+   return parseMarkdown(markdown).flatMap((token) => {
+      if (token.type !== 'heading') return [];
+      const text = plainText(token.tokens ?? []).trim();
+      return [{ id: getHeadingId(text, occurrences), text, level: token.depth as number }];
+   });
 }
