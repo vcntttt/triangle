@@ -5,8 +5,9 @@ const environmentOrigins: Record<string, string> = {
 };
 
 // Turns t3-thread://v2/<environment>/<thread> into a web address, or null if nothing serves it.
+// The ids of launched and delegated threads carry «:» and a literal «%3A», so they need encoding.
 export function threadUrl(link: string | undefined) {
-   const [, environment, thread] = link?.match(/^t3-thread:\/\/v2\/([\w-]+)\/([\w-]+)$/) ?? [];
+   const [, environment, thread] = link?.match(/^t3-thread:\/\/v2\/([\w-]+)\/([^/?#\s]+)$/) ?? [];
    const origin = environment && environmentOrigins[environment];
-   return origin ? `${origin}/${environment}/${thread}` : null;
+   return origin ? `${origin}/${environment}/${encodeURIComponent(thread)}` : null;
 }
