@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { list as listDocuments } from '../convex/documents';
 import { executionPath, globalSearch, page as issuesPage } from '../convex/issues';
-import { updatesPage } from '../convex/projects';
+import { bySlug, detail, options as listProjects, updatesPage } from '../convex/projects';
 import { createExecutionPath } from '../mcp/execution-path';
 
 function docBytes(doc: unknown): number {
@@ -17,6 +17,8 @@ function buildInstrumentedDb(scale = 10) {
          name: 'PonderApp',
          slug: 'ponderapp',
          key: 'PON',
+         subtitle: 'Biblioteca personal',
+         description: '## Alcance\n\nQué cubre el proyecto.',
          status: 'in-progress',
          priority: 'urgent',
          health: 'on-track',
@@ -374,4 +376,21 @@ test('documents:list and projects:updatesPage eliminate N+1 project reads', asyn
    const updates = await (updatesPage as any)._handler(updRun.ctx, {});
    assert.equal(updates.updates.length, 14);
    assert.equal(updRun.stats().byTable.projects, 4);
+});
+
+test('projects keep their subtitle everywhere and their description in the detail', async () => {
+   const { createCtx } = buildInstrumentedDb(1);
+   const args = { projectSlug: 'ponderapp' };
+
+   for (const query of [bySlug, detail]) {
+      const { project } = await (query as any)._handler(createCtx().ctx, args);
+      assert.equal(project.subtitle, 'Biblioteca personal');
+      assert.match(project.description, /^## Alcance/);
+   }
+
+   const listed = (await (listProjects as any)._handler(createCtx().ctx, {})).find(
+      (project: any) => project.slug === 'ponderapp'
+   );
+   assert.equal(listed.subtitle, 'Biblioteca personal');
+   assert.equal(listed.description, null);
 });

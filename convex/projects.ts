@@ -186,8 +186,8 @@ async function serializeProject(
       name: project.name,
       slug: project.slug,
       key: project.key,
-      subtitle: null,
-      description: null,
+      subtitle: toNullable(project.subtitle),
+      description: toNullable(project.description),
       source: toProjectSource(project.source),
       externalUrl: toNullable(project.externalUrl),
       iconType: project.iconType,
@@ -510,9 +510,11 @@ async function listProjects(ctx: QueryCtx | MutationCtx) {
       .collect();
 
    return Promise.all(
-      projects.map(async (project) =>
-         serializeProject(ctx, project, await getLatestProjectUpdate(ctx, project._id))
-      )
+      projects.map(async (project) => ({
+         ...(await serializeProject(ctx, project, await getLatestProjectUpdate(ctx, project._id))),
+         // Long Markdown that no list shows; only the detail queries send it.
+         description: null,
+      }))
    );
 }
 
