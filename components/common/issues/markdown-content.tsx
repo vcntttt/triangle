@@ -177,6 +177,8 @@ function CodeBlock({ code, language }: { code: string; language?: string }) {
 const documentHeadingSizes = ['text-xl', 'text-lg', 'text-base'];
 
 // `variant="document"` sizes headings by level, for texts long enough to need the hierarchy.
+// `variant="comment"` is smaller, keeps the line breaks of a message, and gives its headings no id
+// because they would answer to the outline of the document they comment on.
 // `baseUrl` is where the text lives, so its relative links keep working.
 export function MarkdownContent({
    content,
@@ -184,7 +186,7 @@ export function MarkdownContent({
    baseUrl,
 }: {
    content: string;
-   variant?: 'compact' | 'document';
+   variant?: 'compact' | 'document' | 'comment';
    baseUrl?: string;
 }) {
    // In a document the first level used goes right below the page title, whichever it is.
@@ -192,6 +194,8 @@ export function MarkdownContent({
       variant === 'document'
          ? 2 - Math.min(...extractMarkdownHeadings(content).map(({ level }) => level), 6)
          : 1;
+   const isComment = variant === 'comment';
+   const textSize = isComment ? 'text-sm leading-6' : 'text-[15px] leading-7';
    const lines = content.replace(/\r\n?/g, '\n').split('\n');
    const blocks: ReactNode[] = [];
    const headingOccurrences = new Map<string, number>();
@@ -201,8 +205,11 @@ export function MarkdownContent({
    const flushParagraph = () => {
       if (!paragraph.length) return;
       blocks.push(
-         <p key={`paragraph-${blocks.length}`} className="text-[15px] leading-7">
-            {renderInline(paragraph.join(' '), baseUrl)}
+         <p
+            key={`paragraph-${blocks.length}`}
+            className={cn(textSize, isComment && 'whitespace-pre-line')}
+         >
+            {renderInline(paragraph.join(isComment ? '\n' : ' '), baseUrl)}
          </p>
       );
       paragraph = [];
@@ -215,7 +222,8 @@ export function MarkdownContent({
          <List
             key={`list-${blocks.length}`}
             className={cn(
-               'space-y-1 pl-6 text-[15px] leading-7 marker:text-muted-foreground',
+               'space-y-1 pl-6 marker:text-muted-foreground',
+               textSize,
                list.ordered ? 'list-decimal' : 'list-disc'
             )}
          >
@@ -348,9 +356,10 @@ export function MarkdownContent({
          blocks.push(
             <Tag
                key={`heading-${blocks.length}`}
-               id={headingId}
+               id={isComment ? undefined : headingId}
                className={cn(
                   'mt-6 scroll-mt-6 text-base font-semibold leading-tight tracking-tight first:mt-0',
+                  isComment && 'mt-4 text-sm',
                   variant === 'document' && documentHeadingSizes[heading[1].length - 1],
                   variant === 'document' && heading[1].length < 3 && 'mt-9'
                )}
@@ -403,5 +412,14 @@ export function MarkdownContent({
    flushParagraph();
    flushList();
 
-   return <div className="space-y-5 text-[15px] break-words text-foreground/90">{blocks}</div>;
+   return (
+      <div
+         className={cn(
+            'break-words text-foreground/90',
+            isComment ? 'space-y-2 text-sm' : 'space-y-5 text-[15px]'
+         )}
+      >
+         {blocks}
+      </div>
+   );
 }

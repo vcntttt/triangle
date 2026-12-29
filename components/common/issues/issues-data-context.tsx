@@ -181,7 +181,7 @@ export function IssuesDataProvider({ issues, children }: { issues: Issue[]; chil
             return filteredIssues;
          },
          updateIssueContent: (issueId, content) => {
-            persistIssuePatch(issueId, content);
+            persistIssuePatch(issueId, { ...content, autosave: true });
          },
          updateIssueStatus: (issueId, newStatus) => {
             const targetIssue = getIssueById(issueId);

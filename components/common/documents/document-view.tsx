@@ -1,10 +1,22 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import type { FunctionReturnType } from 'convex/server';
-import { Copy, Download, ExternalLink, MoreHorizontal, Pencil, Trash2, X } from 'lucide-react';
+import {
+   Copy,
+   Download,
+   ExternalLink,
+   History,
+   MoreHorizontal,
+   Pencil,
+   Trash2,
+   X,
+} from 'lucide-react';
+import { formatDistanceToNow } from 'date-fns';
 import { toast } from 'sonner';
+import { AuthorSource, resolveAuthor } from '@/components/common/author';
+import { CommentThreads } from '@/components/common/comment-threads';
 import { getErrorMessage } from '@/lib/error-message';
 import type { api } from '@convex/_generated/api';
 import { MarkdownContent } from '@/components/common/issues/markdown-content';
@@ -18,11 +30,14 @@ import {
    DropdownMenuSeparator,
    DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { VersionHistory } from '@/components/common/version-history';
 import { useProjectOptions } from '@/hooks/use-project-options';
+import { useViewerUser } from '@/hooks/use-viewer-user';
 import { splitLeadingTitle, toMarkdownFile, toMarkdownFileName } from '@/lib/document-markdown';
 import { copyIssueText } from '@/lib/issue-clipboard';
 import { extractMarkdownHeadings } from '@/lib/markdown-outline';
 import { cn } from '@/lib/utils';
+import { useCommentCommands } from '@/src/data/comments';
 import { useDocumentCommands } from '@/src/data/documents';
 
 export type DocumentDetail = NonNullable<FunctionReturnType<typeof api.documents.get>>;
@@ -108,6 +123,10 @@ export function DocumentActions({
 
 export function DocumentView({ document }: { document: DocumentDetail }) {
    const { updateDocument, setDocumentIssueLink } = useDocumentCommands();
+   const { addDocumentComment } = useCommentCommands();
+   const viewer = useViewerUser();
+   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+   const { latestVersion } = document;
    const projects = useProjectOptions();
    // A repository file carries its title as a heading, which the page already shows.
    const body = useMemo(() => {
@@ -185,6 +204,23 @@ export function DocumentView({ document }: { document: DocumentDetail }) {
                      </button>
                   </span>
                ))}
+               {latestVersion ? (
+                  <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                     <button
+                        type="button"
+                        title="Version history"
+                        onClick={() => setIsHistoryOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-sm hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                     >
+                        <History className="size-3.5" />
+                        <span suppressHydrationWarning>
+                           {resolveAuthor(latestVersion.actorId, viewer).name} edited{' '}
+                           {formatDistanceToNow(latestVersion.createdAt, { addSuffix: true })}
+                        </span>
+                     </button>
+                     <AuthorSource source={latestVersion.source} />
+                  </span>
+               ) : null}
             </div>
             {body.trim() ? (
                <MarkdownContent
@@ -195,6 +231,14 @@ export function DocumentView({ document }: { document: DocumentDetail }) {
             ) : (
                <p className="text-sm text-muted-foreground">This document is empty.</p>
             )}
+            <div className="mt-12">
+               <CommentThreads
+                  key={document.id}
+                  comments={document.comments}
+                  revision={document.revision}
+                  onAdd={(input) => addDocumentComment({ documentId: document.id, ...input })}
+               />
+            </div>
          </article>
          {headings.length > 1 ? (
             <aside className="hidden min-w-0 xl:block">
@@ -202,6 +246,19 @@ export function DocumentView({ document }: { document: DocumentDetail }) {
                   <DocumentOutline headings={headings} />
                </div>
             </aside>
+         ) : null}
+         {isHistoryOpen ? (
+            <VersionHistory
+               target={document.id}
+               onRestore={(text) =>
+                  updateDocument({
+                     documentId: document.id,
+                     ...text,
+                     expectedUpdatedAt: document.updatedAt,
+                  })
+               }
+               onClose={() => setIsHistoryOpen(false)}
+            />
          ) : null}
       </div>
    );

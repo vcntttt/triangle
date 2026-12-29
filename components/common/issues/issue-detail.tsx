@@ -11,14 +11,13 @@ import {
    ChevronDown,
    Copy,
    GitBranch,
+   History,
    Link2,
    Maximize2,
-   MessageSquare,
    Minimize2,
    MoreHorizontal,
    Paperclip,
    Plus,
-   ArrowUp,
    Trash2,
    X,
 } from 'lucide-react';
@@ -33,7 +32,6 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { LabelSelector } from './label-selector';
 import { LabelBadge } from './label-badge';
 import { PrioritySelector } from './priority-selector';
@@ -45,7 +43,7 @@ import { IssueRowContextMenu } from './issue-context-menu';
 import { IssueDueDatePicker } from './issue-due-date';
 import { useIssuesData } from '@/components/common/issues/issues-data-context';
 import { toast } from 'sonner';
-import type { Issue, User } from '@/lib/models';
+import type { Issue } from '@/lib/models';
 import {
    buildIssueBranchName,
    buildIssueMarkdown,
@@ -68,21 +66,9 @@ import { issueDetailQuery, useIssueCommands } from '@/src/data/issues';
 import { MarkdownContent } from './markdown-content';
 import { IssueDependencyFlow } from './issue-dependencies';
 import { IssueHumanAction } from './issue-human-action';
-import { InlineLinks } from '@/components/common/inline-links';
-
-const agentAvatars: Record<string, string> = {
-   opencode: 'https://opencode.ai/favicon.ico',
-   codex: 'https://chatgpt.com/favicon.ico',
-   claude: 'https://claude.ai/favicon.ico',
-};
-
-const agentNames: Record<string, string> = {
-   agent: 'Agent',
-   opencode: 'OpenCode',
-   codex: 'Codex',
-   claude: 'Claude',
-   antigravity: 'Antigravity',
-};
+import { AuthorAvatar, AuthorSource, resolveAuthor } from '@/components/common/author';
+import { CommentThreads } from '@/components/common/comment-threads';
+import { VersionHistory } from '@/components/common/version-history';
 
 // Local copy of a server-backed text field. Server changes replace it unless the user has
 // unsaved edits in progress, so autosave echoes never eat keystrokes typed meanwhile.
@@ -120,31 +106,6 @@ function useFieldDraft(serverValue: string, isEditing: boolean) {
    }
 
    return [draft, setDraft] as const;
-}
-
-function resolveCommentAuthor(authorId: string, viewer: User): User {
-   if (authorId === 'me' || authorId === viewer.id) {
-      return viewer;
-   }
-
-   const normalizedId = authorId.toLowerCase();
-   const name = agentNames[normalizedId];
-   if (name) {
-      return {
-         id: authorId,
-         name,
-         avatarUrl:
-            agentAvatars[normalizedId] ??
-            'https://api.dicebear.com/7.x/bottts/svg?seed=agent&radius=50',
-         email: `${normalizedId}@agent.local`,
-         status: 'online',
-         role: 'Member',
-         joinedDate: '2026-01-01',
-         teamIds: [],
-      };
-   }
-
-   return { ...viewer, id: authorId };
 }
 
 // Filas de propiedades sin caja: el valor es el selector existente, con estilo de la fila
@@ -300,6 +261,7 @@ export function IssueDetail({
       addIssueBlocker,
       removeIssueBlocker,
       addIssueComment,
+      updateIssue,
       generateAttachmentUploadUrl,
       addIssueAttachment,
       deleteIssueAttachment,
@@ -331,8 +293,8 @@ export function IssueDetail({
    const [newSubissueDescription, setNewSubissueDescription] = useState('');
    const [creatingSubissue, runSubissueCreate] = usePendingAction();
    const newSubissueTitleRef = useRef<HTMLInputElement | null>(null);
-   const [commentBody, setCommentBody] = useState('');
-   const [submittingComment, runCommentSubmit] = usePendingAction();
+   // The version whose changes are on screen; `null` opens the latest one.
+   const [openVersion, setOpenVersion] = useState<number | null>();
    const [uploadingAttachment, runAttachmentUpload] = usePendingAction();
    const [draggingFiles, setDraggingFiles] = useState(false);
    const attachmentInputRef = useRef<HTMLInputElement | null>(null);
@@ -456,25 +418,6 @@ export function IssueDetail({
 
       void navigate({ to: '/issues', replace: true });
    };
-
-   const handleSubmitComment = () =>
-      runCommentSubmit(async () => {
-         const body = commentBody.trim();
-         if (!body || !presentationIssue) return;
-
-         try {
-            await addIssueComment({
-               issueId: presentationIssue.id,
-               body,
-               kind: 'comment',
-            });
-            setCommentBody('');
-            toast.success('Comment added');
-         } catch (error) {
-            console.error('Failed to add comment.', error);
-            toast.error('Comment could not be added');
-         }
-      });
 
    const handleCreateSubissue = () =>
       runSubissueCreate(async () => {
@@ -756,6 +699,10 @@ export function IssueDetail({
                         Copy as Markdown
                      </DropdownMenuItem>
                      <DropdownMenuSeparator />
+                     <DropdownMenuItem onSelect={() => setOpenVersion(null)}>
+                        <History className="size-4" />
+                        Description history
+                     </DropdownMenuItem>
                      <DropdownMenuItem onSelect={handleArchive}>
                         <Archive className="size-4" />
                         Archive issue
@@ -958,84 +905,11 @@ export function IssueDetail({
 
                   {!expanded ? dependencyFlow : null}
 
-                  <section className="space-y-3 pt-4">
-                     <div className="flex items-center justify-between">
-                        <span className="text-xs font-medium text-muted-foreground">
-                           <MessageSquare className="-mt-0.5 inline-block size-3.5" /> Comments{' '}
-                           {comments.length > 0 && (
-                              <span className="text-muted-foreground/70">({comments.length})</span>
-                           )}
-                        </span>
-                     </div>
-
-                     <div className="flex gap-3">
-                        <Avatar className="size-8 shrink-0">
-                           <AvatarImage src={currentUser.avatarUrl} alt={currentUser.name} />
-                           <AvatarFallback>{currentUser.name[0]}</AvatarFallback>
-                        </Avatar>
-                        <div className="min-w-0 flex-1 space-y-2">
-                           <Textarea
-                              value={commentBody}
-                              onChange={(event) => setCommentBody(event.target.value)}
-                              onKeyDown={(event) => {
-                                 if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                                    event.preventDefault();
-                                    void handleSubmitComment();
-                                 }
-                              }}
-                              placeholder="Write a comment..."
-                              rows={3}
-                              className="min-h-[84px] resize-none rounded-lg border bg-card px-3.5 py-3 text-sm leading-relaxed"
-                           />
-                           <div className="flex items-center justify-end">
-                              <Button
-                                 variant="secondary"
-                                 size="icon"
-                                 className="size-7"
-                                 disabled={!commentBody.trim() || submittingComment}
-                                 onClick={() => void handleSubmitComment()}
-                                 aria-label="Send comment"
-                                 title="Send comment (⌘/Ctrl+Enter)"
-                              >
-                                 <ArrowUp className="size-4" />
-                              </Button>
-                           </div>
-                        </div>
-                     </div>
-
-                     {comments.length > 0 && (
-                        <div className="space-y-4 pt-2">
-                           {comments.map((comment) => {
-                              const author = resolveCommentAuthor(comment.authorId, currentUser);
-                              return (
-                                 <div key={comment.id} className="flex gap-3">
-                                    <Avatar className="size-8 shrink-0">
-                                       <AvatarImage src={author.avatarUrl} alt={author.name} />
-                                       <AvatarFallback>{author.name[0]}</AvatarFallback>
-                                    </Avatar>
-                                    <div className="min-w-0 flex-1 space-y-1">
-                                       <div className="flex items-center gap-2 text-sm">
-                                          <span className="font-medium">{author.name}</span>
-                                          <span
-                                             className="text-xs text-muted-foreground"
-                                             suppressHydrationWarning
-                                          >
-                                             {format(
-                                                new Date(comment.createdAt),
-                                                'MMM dd, yyyy h:mm a'
-                                             )}
-                                          </span>
-                                       </div>
-                                       <p className="whitespace-pre-wrap text-sm text-foreground">
-                                          <InlineLinks text={comment.body} />
-                                       </p>
-                                    </div>
-                                 </div>
-                              );
-                           })}
-                        </div>
-                     )}
-                  </section>
+                  <CommentThreads
+                     key={presentationIssue.id}
+                     comments={comments}
+                     onAdd={(input) => addIssueComment({ issueId: presentationIssue.id, ...input })}
+                  />
 
                   <section className="pt-4">
                      <details className="group" open>
@@ -1049,7 +923,7 @@ export function IssueDetail({
 
                         <div className="relative mt-4 space-y-0.5 border-l border-border/70 pl-5">
                            {activity.map((event) => {
-                              const author = resolveCommentAuthor(event.actorId, currentUser);
+                              const author = resolveAuthor(event.actorId, currentUser);
                               const hasValueChange =
                                  event.fromValue !== null || event.toValue !== null;
 
@@ -1059,12 +933,7 @@ export function IssueDetail({
                                        className="absolute -left-[1.58rem] top-3 size-2 rounded-full border-2 border-background bg-muted-foreground/60"
                                        aria-hidden="true"
                                     />
-                                    <Avatar className="size-6 shrink-0">
-                                       <AvatarImage src={author.avatarUrl} alt={author.name} />
-                                       <AvatarFallback className="text-[10px]">
-                                          {author.name[0]}
-                                       </AvatarFallback>
-                                    </Avatar>
+                                    <AuthorAvatar author={author} className="size-6" />
                                     <div className="min-w-0 flex-1 text-xs leading-5">
                                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                                           <span className="font-medium text-foreground">
@@ -1074,10 +943,19 @@ export function IssueDetail({
                                              {activityCopy[event.type] ?? event.message}
                                           </span>
                                           {hasValueChange && (
-                                             <span className="text-muted-foreground">
+                                             <span className="min-w-0 break-words text-muted-foreground">
                                                 {event.fromValue ?? 'None'} →{' '}
                                                 {event.toValue ?? 'None'}
                                              </span>
+                                          )}
+                                          {event.version !== null && (
+                                             <button
+                                                type="button"
+                                                onClick={() => setOpenVersion(event.version)}
+                                                className="rounded-sm text-foreground underline underline-offset-2 hover:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                             >
+                                                View changes
+                                             </button>
                                           )}
                                           <span
                                              className="text-muted-foreground/70"
@@ -1089,6 +967,7 @@ export function IssueDetail({
                                                 'MMM dd, yyyy h:mm a'
                                              )}
                                           </span>
+                                          <AuthorSource source={event.source} />
                                        </div>
                                     </div>
                                  </div>
@@ -1263,6 +1142,14 @@ export function IssueDetail({
                ) : null}
             </div>
          </div>
+         {openVersion !== undefined ? (
+            <VersionHistory
+               target={presentationIssue.id}
+               initialNumber={openVersion ?? undefined}
+               onRestore={({ body }) => updateIssue({ issueId, description: body })}
+               onClose={() => setOpenVersion(undefined)}
+            />
+         ) : null}
       </div>
    );
 }
