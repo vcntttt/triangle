@@ -2,6 +2,7 @@ import { v } from 'convex/values';
 import { MAX_DOCUMENT_BYTES } from '../lib/document-markdown';
 import type { Doc, Id } from './_generated/dataModel';
 import type { MutationCtx, QueryCtx } from './_generated/server';
+import { removeVersions } from './textVersions';
 
 export const documentSummary = v.object({
    id: v.id('documents'),
@@ -72,15 +73,21 @@ export async function saveDocumentContent(
 }
 
 export async function removeDocumentCompletely(ctx: MutationCtx, documentId: Id<'documents'>) {
-   const [content, links] = await Promise.all([
+   const [content, links, comments] = await Promise.all([
       getDocumentContent(ctx, documentId),
       ctx.db
          .query('documentIssues')
          .withIndex('by_document_issue', (q) => q.eq('documentId', documentId))
          .collect(),
+      ctx.db
+         .query('documentComments')
+         .withIndex('by_document_createdAt', (q) => q.eq('documentId', documentId))
+         .collect(),
    ]);
    await Promise.all([
       ...links.map((link) => ctx.db.delete(link._id)),
+      ...comments.map((comment) => ctx.db.delete(comment._id)),
+      removeVersions(ctx, { documentId }),
       ...(content ? [ctx.db.delete(content._id)] : []),
       ctx.db.delete(documentId),
    ]);

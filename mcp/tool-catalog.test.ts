@@ -19,15 +19,15 @@ async function createClient() {
    };
 }
 
-test('tools/list keeps all 56 direct tools while stripping JSON Schema noise', async () => {
+test('tools/list keeps all 59 direct tools while stripping JSON Schema noise', async () => {
    const { client, close } = await createClient();
    try {
       const { tools } = await client.listTools();
       const json = JSON.stringify(tools);
       const names = new Set(tools.map((tool) => tool.name));
 
-      // All 56 direct tools remain advertised (no dispatcher indirection or hidden tools).
-      assert.equal(tools.length, 56);
+      // All 59 direct tools remain advertised (no dispatcher indirection or hidden tools).
+      assert.equal(tools.length, 59);
       for (const expected of [
          'triangle_report',
          'triangle_workspace',
@@ -56,8 +56,8 @@ test('tools/list keeps all 56 direct tools while stripping JSON Schema noise', a
       assert.ok(!json.includes('02-29'), 'tools/list should not contain Zod v4 datetime regex');
       assert.ok(!json.includes('"execution":'), 'tools/list should omit SDK execution boilerplate');
       assert.ok(
-         json.length < 22500,
-         `Expected compact 55-tool schema payload (< 22500 chars), got ${json.length}`
+         json.length < 23800,
+         `Expected compact 59-tool schema payload (< 23800 chars), got ${json.length}`
       );
    } finally {
       await close();
@@ -74,6 +74,28 @@ test('isoDateSchema rejects invalid timestamps while accepting valid ISO 8601 st
       assert.equal(res.isError, true);
       const text = (res.content as Array<{ type: string; text: string }>)[0]!.text;
       assert.match(text, /ISO 8601/);
+   } finally {
+      await close();
+   }
+});
+
+test('a signed write without a source explains how to sign it, and rejects a false one', async () => {
+   const { client, close } = await createClient();
+   const comment = async (source?: Record<string, string>) => {
+      const res = await client.callTool({
+         name: 'triangle_comment_document',
+         arguments: { documentId: 'd1', body: 'Opino', ...(source ? { source } : {}) },
+      });
+      assert.equal(res.isError, true);
+      return (res.content as Array<{ text: string }>)[0]!.text;
+   };
+   try {
+      assert.match(await comment(), /source: \{agent, model, effort, thread\}/);
+      assert.match(await comment({ agent: 'Me', model: 'x' }), /must name the agent/);
+      const link = { agent: 'claude', model: 'x', thread: 'https://example.com' };
+      assert.match(await comment(link), /t3-thread/);
+      // A signed one goes through to Convex, which is not there in this test.
+      assert.match(await comment({ agent: 'claude', model: 'x' }), /connect|fetch/i);
    } finally {
       await close();
    }

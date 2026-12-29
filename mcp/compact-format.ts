@@ -1,4 +1,7 @@
+import { createPatch } from 'diff';
+import { describeModel, groupThreads, type AgentSource } from '../lib/authorship';
 import type { ProjectHealthId } from '../lib/project-health';
+import type { ExecutionPathComment } from './execution-path';
 
 export interface CompactIssueRow {
    id?: string;
@@ -70,6 +73,57 @@ export function sanitizeInline(value: string): string {
 
 function shortDate(iso: string | null | undefined): string {
    return iso ? iso.slice(0, 10) : '';
+}
+
+function formatAuthor(actorId: string, source?: AgentSource | null) {
+   return source ? `${actorId} (${describeModel(source)})` : actorId;
+}
+
+// Answers go indented under the comment they reply to; the ID is what replyTo and resolve take.
+function formatComments(comments: ExecutionPathComment[]) {
+   const line = (comment: ExecutionPathComment) =>
+      `- ${shortDate(comment.createdAt)} ${formatAuthor(comment.authorId, comment.source)}${comment.id ? ` [${comment.id}]` : ''}: ${comment.kind === 'triage-note' ? '[triage] ' : ''}${comment.resolved ? '[resolved] ' : ''}${comment.body.trim()}`;
+   return groupThreads(comments).flatMap(({ root, replies }) => [
+      line(root),
+      ...replies.map((reply) => `  ${line(reply)}`),
+   ]);
+}
+
+interface HistoryVersion {
+   number: number;
+   title: string;
+   actorId: string;
+   source: AgentSource | null;
+   createdAt: number;
+}
+
+export function formatHistoryText(versions: HistoryVersion[]) {
+   if (versions.length === 0) return 'No recorded versions yet.';
+   return versions
+      .map(({ number, actorId, source, createdAt, title }) =>
+         [
+            `v${number}`,
+            new Date(createdAt).toISOString(),
+            formatAuthor(actorId, source),
+            source?.thread,
+            sanitizeInline(title),
+         ]
+            .filter(Boolean)
+            .join(' | ')
+      )
+      .join('\n');
+}
+
+export function formatVersionDiff(
+   version: HistoryVersion & { body: string; previous: { title: string; body: string } | null }
+) {
+   const { previous } = version;
+   const asText = ({ title, body }: { title: string; body: string }) => `# ${title}\n\n${body}\n`;
+   const patch = createPatch('text', previous ? asText(previous) : '', asText(version), '', '', {
+      context: 2,
+   });
+   // The first lines only repeat the file name.
+   return `${formatHistoryText([version])}\n${patch.slice(patch.indexOf('@@'))}`;
 }
 
 function formatIssueLine(
@@ -372,12 +426,13 @@ export function formatIssueDetailText(
       subissues: Array<{ identifier: string; status: string; title: string }>;
       blockedBy: Array<{ identifier: string; status: string; title: string }>;
       blocks: Array<{ identifier: string; status: string; title: string }>;
-      comments: Array<{ authorId: string; kind: string; body: string; createdAt: string }>;
+      comments: ExecutionPathComment[];
       artifacts: Array<{ kind: string; title: string; url: string; description: string | null }>;
       documents: Array<{ id: string; title: string; path: string | null }>;
       attachments: Array<{ fileName: string; url: string | null }>;
       activity: Array<{
          actorId: string;
+         source?: AgentSource | null;
          message: string;
          fromValue: string | null;
          toValue: string | null;
@@ -433,12 +488,7 @@ export function formatIssueDetailText(
    }
    if (issue.comments.length > 0) {
       lines.push(`## Comments (${issue.comments.length})`);
-      for (const comment of issue.comments) {
-         const kind = comment.kind === 'triage-note' ? '[triage] ' : '';
-         lines.push(
-            `- ${shortDate(comment.createdAt)} ${comment.authorId}: ${kind}${comment.body.trim()}`
-         );
-      }
+      lines.push(...formatComments(issue.comments));
    }
    if (issue.artifacts.length > 0) {
       lines.push(`## Artifacts (${issue.artifacts.length})`);
@@ -467,7 +517,9 @@ export function formatIssueDetailText(
             event.fromValue || event.toValue
                ? ` (${event.fromValue ?? '-'} -> ${event.toValue ?? '-'})`
                : '';
-         lines.push(`- ${shortDate(event.createdAt)} ${event.actorId} ${event.message}${change}`);
+         lines.push(
+            `- ${shortDate(event.createdAt)} ${formatAuthor(event.actorId, event.source)} ${event.message}${change}`
+         );
       }
    }
    return lines.join('\n');
@@ -496,7 +548,7 @@ export function formatExecutionPathText(path: {
       subissues: Array<{ identifier: string; status: string }>;
       pendingBlockers: Array<{ identifier: string; status: string }>;
       unlocks: Array<{ identifier: string }>;
-      comments?: Array<{ authorId: string; kind: string; body: string; createdAt: string }>;
+      comments?: ExecutionPathComment[];
       artifacts?: Array<{ kind: string; title: string; url: string; description: string | null }>;
       documents?: Array<{ id: string; title: string; path: string | null }>;
    }>;
@@ -551,12 +603,7 @@ export function formatExecutionPathText(path: {
       }
       if (issue.comments && issue.comments.length > 0) {
          lines.push(`### Comments (${issue.comments.length})`);
-         for (const comment of issue.comments) {
-            const kind = comment.kind === 'triage-note' ? '[triage] ' : '';
-            lines.push(
-               `- ${shortDate(comment.createdAt)} ${comment.authorId}: ${kind}${comment.body.trim()}`
-            );
-         }
+         lines.push(...formatComments(issue.comments));
       }
       if (issue.artifacts && issue.artifacts.length > 0) {
          lines.push(`### Artifacts (${issue.artifacts.length})`);

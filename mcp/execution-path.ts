@@ -1,5 +1,11 @@
+import type { AgentSource } from '../lib/authorship';
+
 export interface ExecutionPathComment {
+   id?: string;
    authorId: string;
+   source?: AgentSource | null;
+   replyTo?: string | null;
+   resolved?: { actorId: string } | null;
    kind: string;
    body: string;
    createdAt: string;

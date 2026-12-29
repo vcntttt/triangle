@@ -12,6 +12,8 @@ Issue, project, area, and document tools accept human-readable identifiers (`TRI
 
 - Issues: filter by label, status, age, and activity; read, create, update, assign, claim,
   close with a durable resolution, archive, and organize as subissues.
+- Authorship: writes to issues and documents carry `source` with your agent, model, effort, and T3 Code thread. A hook fills it in Claude Code and Codex; if a call fails for lack of it, repeat it with your real data.
+- Documents: give your opinion with `triangle_comment_document` instead of editing someone else's text, answer with `replyTo`, and read who changed what with `triangle_get_history`.
 - Collaboration: add comments or typed triage notes, detect activity after a triage note,
   and link research, prototype, document, or other artifacts.
 - Blocking relations: inspect `blockedBy` and `blocks`, add blockers, and remove blockers. Relations cannot form cycles. A blocked issue cannot enter `in-progress`, `technical-review`, or `completed` until every blocker is `completed`.

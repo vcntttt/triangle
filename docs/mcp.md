@@ -13,8 +13,10 @@ Triangle includes a remote MCP server at `https://triangle.tailf8b14c.ts.net/mcp
   the UI or any other database record.
 - Issues and subissues: filter by project, label, status, age, or activity; fetch, create,
   update, assign, claim, change status, close with a durable resolution, and archive.
-- Issue collaboration: add comments and typed triage notes, detect activity after a triage
-  note, and link research or prototype artifacts.
+- Issue collaboration: add comments and typed triage notes, answer a comment, detect activity
+  after a triage note, and link research or prototype artifacts.
+- Comments and history: comment on a document, resolve or reopen a comment, and read the versions
+  of a document or an issue description. See [Authorship](#authorship).
 - Blocking relations: add and remove strict blockers.
 - Issues: delete permanently (archive stays the reversible default).
 - Labels and issue statuses: create, update, delete, and reorder statuses.
@@ -44,6 +46,16 @@ Uploading issue attachments stays UI-only: it needs a file upload, which MCP cli
 `humanAction` is «Te toca»: the concrete action only Vicente can take. Home lists it first, and rows and issue detail show it. Closing an issue clears it. `triangle_report` refuses to complete an issue that still has one, unless the call passes `null` because he already did it. Blocked issues keep their rule: they cannot start or complete before their blockers.
 
 Reads are compact: `triangle_list_issues` and `triangle_get_project` return one row per issue without its description, and issue mutations confirm the change instead of echoing the record. `triangle_get_issue` returns everything. `issues:search`, which backs the listing, also feeds the homelab start page (`docker/inicio`), so keep `identifier`, `title`, and `updatedAt` in its rows.
+
+## Authorship
+
+Agents are the authors of what they write, never `me`. Every tool that writes to an issue or a document requires `source` with the agent, the exact model ID, the reasoning effort, and the `t3-thread://` link of the T3 Code thread, as they were at that moment. A call without it fails and says what to repeat. Project, taxonomy, and preference tools do not sign, and neither do deletions nor `triangle_link_document`.
+
+A hook in Vicente's dotfiles fills `source` in Claude Code and Codex, so an agent there does not need to look it up. The hook marks its data as `verified`. What an agent declares by itself shows as «self-reported» in the UI. The mark is a convention between trusted clients, not a security boundary: the server cannot tell who set it.
+
+Each change to the text of a document or to the title or description of an issue stores a version with its full text and its author. `triangle_get_history` lists them, and with `version` returns what that one changed. Texts written before versions existed get a first version by an unknown author on their next edit. Vicente's autosaves within ten minutes share a version.
+
+Comments work on GitHub documents too. Each one keeps the version it was written about, so the UI can tell when the document changed afterwards. Triangle deletes a document's comments and versions with the document, including when a GitHub file leaves its repository.
 
 ## Documents
 

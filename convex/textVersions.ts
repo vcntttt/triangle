@@ -1,0 +1,154 @@
+import { v } from 'convex/values';
+import type { Doc, Id } from './_generated/dataModel';
+import { query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { agentSource } from './agentSource';
+import { authorOf, type AuthoredCtx } from './authorship';
+
+// The text of a document or the description of an issue; both keep the same kind of history.
+export type VersionedText = { documentId: Id<'documents'> } | { issueId: Id<'issues'> };
+
+// Text written before the history existed: nobody recorded who wrote it.
+const UNKNOWN_AUTHOR = 'unknown';
+const AUTOSAVE_WINDOW = 10 * 60 * 1000;
+
+function versionsOf(ctx: QueryCtx, text: VersionedText, upTo = Infinity) {
+   const versions = ctx.db.query('textVersions');
+   return 'documentId' in text
+      ? versions.withIndex('by_document_number', (q) =>
+           q.eq('documentId', text.documentId).lte('number', upTo)
+        )
+      : versions.withIndex('by_issue_number', (q) =>
+           q.eq('issueId', text.issueId).lte('number', upTo)
+        );
+}
+
+export function latestVersion(ctx: QueryCtx, text: VersionedText) {
+   return versionsOf(ctx, text).order('desc').first();
+}
+
+async function insertVersion(
+   ctx: MutationCtx,
+   {
+      body,
+      ...version
+   }: Omit<Doc<'textVersions'>, '_id' | '_creationTime' | 'bodyId'> & {
+      body: string;
+   }
+) {
+   const bodyId = await ctx.db.insert('textVersionBodies', { body });
+   await ctx.db.insert('textVersions', { ...version, bodyId });
+   return version.number;
+}
+
+// Records `next` and returns its number, or null when it did not deserve a version of its own.
+// `previous` is the stored text: the first edit of an old text keeps it as version 1.
+export async function recordVersion(
+   ctx: AuthoredCtx,
+   text: VersionedText,
+   change: {
+      previous?: { title: string; body: string; writtenAt: number };
+      next: { title: string; body: string };
+      now: number;
+      autosave?: boolean;
+   }
+) {
+   const { previous, next, now } = change;
+   if (previous && previous.title === next.title && previous.body === next.body) return null;
+
+   const latest = await latestVersion(ctx, text);
+   const author = authorOf(ctx);
+   if (
+      change.autosave &&
+      latest?.actorId === 'me' &&
+      author.actorId === 'me' &&
+      now - latest.createdAt < AUTOSAVE_WINDOW
+   ) {
+      await ctx.db.patch(latest.bodyId, { body: next.body });
+      await ctx.db.patch(latest._id, { title: next.title });
+      return null;
+   }
+
+   let number = latest?.number ?? 0;
+   if (!latest && previous?.body) {
+      number = await insertVersion(ctx, {
+         ...text,
+         number: 1,
+         title: previous.title,
+         body: previous.body,
+         actorId: UNKNOWN_AUTHOR,
+         createdAt: previous.writtenAt,
+      });
+   }
+   return insertVersion(ctx, { ...text, ...author, ...next, number: number + 1, createdAt: now });
+}
+
+export async function removeVersions(ctx: MutationCtx, text: VersionedText) {
+   const versions = await versionsOf(ctx, text).collect();
+   await Promise.all(
+      versions.flatMap((version) => [ctx.db.delete(version.bodyId), ctx.db.delete(version._id)])
+   );
+}
+
+export const versionSummary = v.object({
+   number: v.number(),
+   title: v.string(),
+   actorId: v.string(),
+   source: v.union(agentSource, v.null()),
+   createdAt: v.number(),
+});
+
+export function summarizeVersion(version: Doc<'textVersions'>) {
+   const { number, title, actorId, source, createdAt } = version;
+   return { number, title, actorId, source: source ?? null, createdAt };
+}
+
+// `target` is a document id, an issue id or an issue identifier.
+async function findText(ctx: QueryCtx, target: string): Promise<VersionedText | null> {
+   const documentId = ctx.db.normalizeId('documents', target);
+   if (documentId) return { documentId };
+   const issueId = ctx.db.normalizeId('issues', target);
+   if (issueId) return { issueId };
+   const issue = await ctx.db
+      .query('issues')
+      .withIndex('by_identifier', (q) => q.eq('identifier', target.trim().toUpperCase()))
+      .unique();
+   return issue && { issueId: issue._id };
+}
+
+// Newest first.
+export const list = query({
+   args: { target: v.string() },
+   returns: v.array(versionSummary),
+   handler: async (ctx, { target }) => {
+      const text = await findText(ctx, target);
+      if (!text) return [];
+      return (await versionsOf(ctx, text).order('desc').collect()).map(summarizeVersion);
+   },
+});
+
+// A version with the text it replaced, which is what a reader compares it with.
+export const get = query({
+   args: { target: v.string(), number: v.number() },
+   returns: v.union(
+      versionSummary.extend({
+         body: v.string(),
+         previous: v.union(v.object({ title: v.string(), body: v.string() }), v.null()),
+      }),
+      v.null()
+   ),
+   handler: async (ctx, { target, number }) => {
+      const text = await findText(ctx, target);
+      if (!text) return null;
+      const [version, previous] = await versionsOf(ctx, text, number).order('desc').take(2);
+      if (version?.number !== number) return null;
+      const [body, previousBody] = await Promise.all([
+         ctx.db.get(version.bodyId),
+         previous ? ctx.db.get(previous.bodyId) : null,
+      ]);
+      return {
+         ...summarizeVersion(version),
+         body: body?.body ?? '',
+         previous: previous ? { title: previous.title, body: previousBody?.body ?? '' } : null,
+      };
+   },
+});

@@ -11,11 +11,33 @@ export const isoDateSchema = z
    .string()
    .refine((value) => !Number.isNaN(Date.parse(value)), 'Must be a valid ISO 8601 timestamp.');
 
+export const agentSourceSchema = z.object({
+   agent: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .min(1)
+      .refine((agent) => agent !== 'me', 'must name the agent, not the user'),
+   model: z.string().trim().min(1),
+   effort: z.string().trim().min(1).optional(),
+   thread: z
+      .string()
+      .regex(/^t3-thread:\/\/v2\/[\w-]+\/[\w-]+$/, 'must be a t3-thread:// link')
+      .optional(),
+   threadTitle: z.string().optional(),
+   subagent: z.string().optional(),
+   verified: z.boolean().optional(),
+});
+
+const missingSource =
+   'This write must be signed and arrived without `source`. Repeat it with source: {agent, model, effort, thread}: the exact model ID, your reasoning effort, and the t3-thread:// link of this thread (t3_thread_list gives it). Omit thread only outside T3 Code, and effort only if your harness has none.';
+
 interface RegisteredTool {
    name: string;
    description?: string;
    inputSchema?: ZodRawShape;
    annotations?: ToolAnnotations;
+   authored?: boolean;
 }
 
 // Strips JSON Schema boilerplate that adds tokens without changing tool semantics:
@@ -85,7 +107,7 @@ export function toCompactJsonSchema(shape?: ZodRawShape): Record<string, unknown
    return stripSchemaNoise(raw) as Record<string, unknown>;
 }
 
-// Keeps all 55 direct tools registered and advertised in tools/list, while serving
+// Keeps all direct tools registered and advertised in tools/list, while serving
 // noise-free JSON Schemas (saving ~45% schema tokens in both eager and deferred MCP clients).
 export function createCompactToolRegistrar(server: McpServer) {
    const tools: RegisteredTool[] = [];
@@ -115,16 +137,48 @@ export function createCompactToolRegistrar(server: McpServer) {
       });
    }
 
+   // For writes that leave a signed record. The harness hook adds `source`, so tools/list only
+   // hints at it: the error explains the fields to the few agents that must fill them in.
+   function registerAuthoredTool<Shape extends ZodRawShape>(
+      name: string,
+      config: { description: string; inputSchema: Shape; annotations?: ToolAnnotations },
+      handler: (
+         args: z.infer<z.ZodObject<Shape>> & { source: z.infer<typeof agentSourceSchema> }
+      ) => Promise<CallToolResult>
+   ) {
+      server.registerTool(
+         name,
+         {
+            ...config,
+            inputSchema: { ...config.inputSchema, source: agentSourceSchema.optional() },
+         } as Parameters<McpServer['registerTool']>[1],
+         ((args: Parameters<typeof handler>[0]) =>
+            args.source
+               ? handler(args)
+               : {
+                    content: [{ type: 'text', text: missingSource }],
+                    isError: true,
+                 }) as Parameters<McpServer['registerTool']>[2]
+      );
+      tools.push({ name, ...config, authored: true });
+   }
+
+   function advertisedSchema(tool: RegisteredTool) {
+      const schema = toCompactJsonSchema(tool.inputSchema);
+      if (!tool.authored) return schema;
+      return { ...schema, properties: { ...schema.properties!, source: { type: 'object' } } };
+   }
+
    function install() {
       server.server.setRequestHandler(ListToolsRequestSchema, () => ({
          tools: tools.map((tool) => ({
             name: tool.name,
             ...(tool.description ? { description: tool.description } : {}),
-            inputSchema: toCompactJsonSchema(tool.inputSchema),
+            inputSchema: advertisedSchema(tool),
             ...(tool.annotations ? { annotations: tool.annotations } : {}),
          })),
       }));
    }
 
-   return { registerTool, install };
+   return { registerTool, registerAuthoredTool, install };
 }

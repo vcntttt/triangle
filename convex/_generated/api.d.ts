@@ -8,6 +8,9 @@
  * @module
  */
 
+import type * as agentSource from "../agentSource.js";
+import type * as authorship from "../authorship.js";
+import type * as comments from "../comments.js";
 import type * as crons from "../crons.js";
 import type * as documentRecords from "../documentRecords.js";
 import type * as documents from "../documents.js";
@@ -21,6 +24,7 @@ import type * as liveReferences from "../liveReferences.js";
 import type * as projects from "../projects.js";
 import type * as reports from "../reports.js";
 import type * as repositories from "../repositories.js";
+import type * as textVersions from "../textVersions.js";
 import type * as viewer from "../viewer.js";
 
 import type {
@@ -30,6 +34,9 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  agentSource: typeof agentSource;
+  authorship: typeof authorship;
+  comments: typeof comments;
   crons: typeof crons;
   documentRecords: typeof documentRecords;
   documents: typeof documents;
@@ -43,6 +50,7 @@ declare const fullApi: ApiFromModules<{
   projects: typeof projects;
   reports: typeof reports;
   repositories: typeof repositories;
+  textVersions: typeof textVersions;
   viewer: typeof viewer;
 }>;
 

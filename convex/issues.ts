@@ -1,12 +1,16 @@
 import { v } from 'convex/values';
 import type { Doc, Id } from './_generated/dataModel';
-import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { authorOf, mutation, type AuthoredCtx } from './authorship';
+import { joinThread, requireBody, serializeThreadFields } from './comments';
+import type { AgentSource } from './agentSource';
 import { createExecutionPath, type ExecutionPathIssue } from '../mcp/execution-path';
 import { listIssueDocuments } from './documentRecords';
 import { applyIssueStatusAutomations } from './issueAutomations';
 import { listIssueStatusOptions } from './issueStatusOptions';
 import { defaultIssueStatuses } from './issueStatuses';
 import { listOptions, resolveProject } from './projects';
+import { recordVersion, removeVersions } from './textVersions';
 
 const nowIso = (value: number) => new Date(value).toISOString();
 const toNullable = <T>(value: T | undefined): T | null => value ?? null;
@@ -58,24 +62,25 @@ function activityValue(value: string | null | undefined) {
 }
 
 export async function recordIssueActivity(
-   ctx: MutationCtx,
+   ctx: AuthoredCtx,
    input: {
       issueId: Id<'issues'>;
       type: string;
       message: string;
       fromValue?: string | null;
       toValue?: string | null;
-      actorId?: string;
+      version?: number;
       createdAt: number;
    }
 ) {
    await ctx.db.insert('issueActivity', {
       issueId: input.issueId,
-      actorId: input.actorId ?? 'me',
+      ...authorOf(ctx),
       type: input.type,
       message: input.message,
       fromValue: input.fromValue ?? undefined,
       toValue: input.toValue ?? undefined,
+      version: input.version,
       createdAt: input.createdAt,
    });
 }
@@ -361,7 +366,7 @@ async function assertCanEnterStatus(ctx: MutationCtx, issueId: Id<'issues'>, sta
 }
 
 export async function transitionIssueStatus(
-   ctx: MutationCtx,
+   ctx: AuthoredCtx,
    issue: Doc<'issues'>,
    status: string,
    updatedAt: number,
@@ -699,18 +704,22 @@ export const detail = query({
       const serializedActivity: Array<{
          id: string;
          actorId: string;
+         source: AgentSource | null;
          type: string;
          message: string;
          fromValue: string | null;
          toValue: string | null;
+         version: number | null;
          createdAt: string;
       }> = activity.map((event) => ({
          id: event._id,
          actorId: event.actorId,
+         source: toNullable(event.source),
          type: event.type,
          message: event.message,
          fromValue: toNullable(event.fromValue),
          toValue: toNullable(event.toValue),
+         version: toNullable(event.version),
          createdAt: nowIso(event.createdAt),
       }));
       if (!serializedActivity.some((event) => event.type === 'created')) {
@@ -719,10 +728,12 @@ export const detail = query({
             // its id is only a client-side list key, never persisted.
             id: issueId,
             actorId: 'me',
+            source: null,
             type: 'created',
             message: 'created the issue',
             fromValue: null,
             toValue: null,
+            version: null,
             createdAt: issue.createdAt,
          });
       }
@@ -734,6 +745,8 @@ export const detail = query({
             body: comment.body,
             kind: comment.kind,
             authorId: comment.authorId,
+            ...serializeThreadFields(comment),
+            replyTo: toNullable(comment.replyTo),
             createdAt: nowIso(comment.createdAt),
             updatedAt: nowIso(comment.updatedAt),
          })),
@@ -967,7 +980,10 @@ export const executionPath = query({
          richContextDocs.map((doc, index) => [
             doc._id,
             contextComments[index]!.map((comment) => ({
+               id: comment._id,
                authorId: comment.authorId,
+               ...serializeThreadFields(comment),
+               replyTo: toNullable(comment.replyTo),
                kind: comment.kind,
                body: comment.body,
                createdAt: nowIso(comment.createdAt),
@@ -1344,6 +1360,7 @@ export async function removeIssueCompletely(ctx: MutationCtx, issueId: Id<'issue
          await ctx.storage.delete(attachment.storageId);
          await ctx.db.delete(attachment._id);
       }),
+      removeVersions(ctx, { issueId }),
    ]);
    await ctx.db.delete(issueId);
 }
@@ -1367,8 +1384,18 @@ type CreateIssueInput = {
    humanAction?: string;
 };
 
+async function recordFirstDescription(
+   ctx: AuthoredCtx,
+   issueId: Id<'issues'>,
+   { title, description }: { title: string; description?: string },
+   now: number
+) {
+   if (description)
+      await recordVersion(ctx, { issueId }, { next: { title, body: description }, now });
+}
+
 // Shared by issue creation and experiment promotion so both record activity and defaults the same way.
-export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInput) {
+export async function createIssueRecord(ctx: AuthoredCtx, input: CreateIssueInput) {
    const project = await requireProject(ctx, input.projectId ?? input.projectName);
    const area = await resolveProjectArea(ctx, input.areaId, project?._id);
    const parentIssue = input.parentIssueId ? await resolveIssueDoc(ctx, input.parentIssueId) : null;
@@ -1414,6 +1441,7 @@ export async function createIssueRecord(ctx: MutationCtx, input: CreateIssueInpu
       message: 'created the issue',
       createdAt: now,
    });
+   await recordFirstDescription(ctx, issueId, input, now);
 
    if (parentIssue) {
       await validateParentAssignment(ctx, issueId, parentIssue._id);
@@ -1513,6 +1541,7 @@ export const createWithSubissues = mutation({
          message: 'created the issue',
          createdAt: now,
       });
+      await recordFirstDescription(ctx, issueId, input, now);
 
       if (input.parentIssueId) {
          await validateParentAssignment(ctx, issueId, input.parentIssueId as Id<'issues'>);
@@ -1579,8 +1608,10 @@ export const update = mutation({
       projectName: v.optional(v.union(v.string(), v.null())),
       labelNames: v.optional(v.array(v.string())),
       humanAction: v.optional(v.union(v.string(), v.null())),
+      // The interface saves while typing; those saves share one version instead of making many.
+      autosave: v.optional(v.boolean()),
    },
-   handler: async (ctx, { issueId, ...input }) => {
+   handler: async (ctx, { issueId, autosave, ...input }) => {
       const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) return null;
       const id = issue._id;
@@ -1674,6 +1705,8 @@ export const update = mutation({
             issueId: id,
             type: 'title_changed',
             message: 'changed the title',
+            fromValue: issue.title,
+            toValue: input.title,
             createdAt: updatedAt,
          });
       }
@@ -1681,12 +1714,27 @@ export const update = mutation({
          input.description !== undefined &&
          (input.description ?? undefined) !== issue.description
       ) {
-         await recordIssueActivity(ctx, {
-            issueId: id,
-            type: 'description_changed',
-            message: 'updated the description',
-            createdAt: updatedAt,
-         });
+         // Titles have their own activity, so a version here only means a new description.
+         const title = input.title ?? issue.title;
+         const version = await recordVersion(
+            ctx,
+            { issueId: id },
+            {
+               previous: { title, body: issue.description ?? '', writtenAt: issue.updatedAt },
+               next: { title, body: input.description ?? '' },
+               now: updatedAt,
+               autosave,
+            }
+         );
+         if (version !== null) {
+            await recordIssueActivity(ctx, {
+               issueId: id,
+               type: 'description_changed',
+               message: 'updated the description',
+               version,
+               createdAt: updatedAt,
+            });
+         }
       }
       if (input.priority !== undefined && input.priority !== issue.priority) {
          await recordIssueActivity(ctx, {
@@ -1983,20 +2031,31 @@ export const addComment = mutation({
       issueId: v.string(),
       body: v.string(),
       kind: v.optional(v.union(v.literal('comment'), v.literal('triage-note'))),
-      authorId: v.optional(v.string()),
+      replyTo: v.optional(v.string()),
    },
-   handler: async (ctx, { issueId, body, kind, authorId }) => {
+   handler: async (ctx, { issueId, body, kind, replyTo }) => {
       const issue = await resolveIssueDoc(ctx, issueId);
       if (!issue) throw new Error('Issue not found.');
       const id = issue._id;
-      const normalizedBody = body.trim();
-      if (!normalizedBody) throw new Error('Comment body is required.');
+      const normalizedBody = requireBody(body);
+      let threadId: Id<'issueComments'> | undefined;
+      if (replyTo) {
+         const parentId = ctx.db.normalizeId('issueComments', replyTo);
+         const parent = parentId && (await ctx.db.get(parentId));
+         if (parent?.issueId !== id) {
+            throw new Error('The comment to reply to is not in this issue.');
+         }
+         threadId = await joinThread(ctx, parent);
+      }
+      const { actorId, source } = authorOf(ctx);
       const now = Date.now();
       const commentId = await ctx.db.insert('issueComments', {
          issueId: id,
          body: normalizedBody,
          kind: kind ?? 'comment',
-         authorId: authorId ?? 'me',
+         authorId: actorId,
+         source,
+         replyTo: threadId,
          createdAt: now,
          updatedAt: now,
       });

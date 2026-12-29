@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
+import { agentSource } from './agentSource';
 
 // Shared by the schema and the experiment functions so both read the same lifecycle.
 export const experimentStatus = v.union(
@@ -10,6 +11,13 @@ export const experimentStatus = v.union(
    v.literal('completed'),
    v.literal('discarded')
 );
+
+// Set on the comment that opens a thread.
+const resolvedThread = v.object({
+   actorId: v.string(),
+   source: v.optional(agentSource),
+   at: v.number(),
+});
 
 export const experimentCategory = v.union(v.literal('prompt'), v.literal('other'));
 
@@ -280,6 +288,9 @@ export default defineSchema({
       body: v.string(),
       kind: v.union(v.literal('comment'), v.literal('triage-note')),
       authorId: v.string(),
+      source: v.optional(agentSource),
+      replyTo: v.optional(v.id('issueComments')),
+      resolved: v.optional(resolvedThread),
       createdAt: v.number(),
       updatedAt: v.number(),
    })
@@ -288,10 +299,13 @@ export default defineSchema({
    issueActivity: defineTable({
       issueId: v.id('issues'),
       actorId: v.string(),
+      source: v.optional(agentSource),
       type: v.string(),
       message: v.string(),
       fromValue: v.optional(v.string()),
       toValue: v.optional(v.string()),
+      // The version of the description this change created.
+      version: v.optional(v.number()),
       createdAt: v.number(),
    })
       .index('by_issue_createdAt', ['issueId', 'createdAt'])
@@ -358,6 +372,31 @@ export default defineSchema({
    })
       .index('by_document', ['documentId'])
       .searchIndex('search_body', { searchField: 'body' }),
+   documentComments: defineTable({
+      documentId: v.id('documents'),
+      body: v.string(),
+      authorId: v.string(),
+      source: v.optional(agentSource),
+      replyTo: v.optional(v.id('documentComments')),
+      resolved: v.optional(resolvedThread),
+      revision: v.string(),
+      createdAt: v.number(),
+   }).index('by_document_createdAt', ['documentId', 'createdAt']),
+   // History of the texts people and agents edit; each row belongs to a document or to an issue.
+   textVersions: defineTable({
+      documentId: v.optional(v.id('documents')),
+      issueId: v.optional(v.id('issues')),
+      number: v.number(),
+      title: v.string(),
+      bodyId: v.id('textVersionBodies'),
+      actorId: v.string(),
+      source: v.optional(agentSource),
+      createdAt: v.number(),
+   })
+      .index('by_document_number', ['documentId', 'number'])
+      .index('by_issue_number', ['issueId', 'number']),
+   // Apart from textVersions so a history list never loads the texts.
+   textVersionBodies: defineTable({ body: v.string() }),
    documentIssues: defineTable({
       documentId: v.id('documents'),
       issueId: v.id('issues'),

@@ -12,9 +12,11 @@ import {
    buildIssueListContent,
    formatDocumentListText,
    formatExecutionPathText,
+   formatHistoryText,
    formatIssueDetailText,
    formatOneLineIssueConfirmation,
    formatProjectViewText,
+   formatVersionDiff,
    formatWorkspaceText,
    sanitizeInline,
    shouldDefaultExcludeClosed,
@@ -228,12 +230,12 @@ export function createTriangleMcpServer(
       { name: 'triangle', version: '0.3.0' },
       {
          instructions:
-            'Report outcomes with triangle_report. Start issue work with triangle_get_execution_path (returns prerequisites, stages, and full description/comments/artifacts/documents/humanAction for objectives and ready prerequisites, so no follow-up get_issue is needed). Issue, project, area, and document tools accept identifiers (PON-159), project slugs/keys (ponderapp, PON), and area names directly.',
+            'Report outcomes with triangle_report. Start issue work with triangle_get_execution_path (returns prerequisites, stages, and full description/comments/artifacts/documents/humanAction for objectives and ready prerequisites, so no follow-up get_issue is needed). Issue, project, area, and document tools accept identifiers (PON-159), project slugs/keys (ponderapp, PON), and area names directly. Comment on documents with triangle_comment_document. Writes are signed: your harness adds `source`; leave it out unless a call asks for it.',
       }
    );
-   const { registerTool, install } = createCompactToolRegistrar(server);
+   const { registerTool, registerAuthoredTool, install } = createCompactToolRegistrar(server);
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_report',
       {
          description:
@@ -251,7 +253,6 @@ export function createTriangleMcpServer(
                .describe('Issues only; null clears it (required before completed).'),
             links: z.array(z.string().url()).max(5).optional(),
             health: healthSchema.optional().describe('Projects only.'),
-            agent: z.enum(['claude', 'codex', 'opencode', 'antigravity']).optional(),
          },
          annotations: { idempotentHint: true },
       },
@@ -386,7 +387,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_create_issue',
       {
          description:
@@ -417,7 +418,7 @@ export function createTriangleMcpServer(
          )
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_update_issue',
       {
          description:
@@ -444,7 +445,7 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.update, input))
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_set_issue_status',
       {
          description:
@@ -459,17 +460,17 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.setStatus, input))
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_archive_issue',
       {
          description: 'Archive an issue by identifier or ID (reversible via set_issue_status).',
          inputSchema: { issueId: z.string().min(1) },
          annotations: { destructiveHint: true },
       },
-      ({ issueId }) => runIssueMutation(() => convex.mutation(api.issues.archive, { issueId }))
+      (input) => runIssueMutation(() => convex.mutation(api.issues.archive, input))
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_close_issue',
       {
          description: 'Complete an issue by identifier or ID and persist its resolution.',
@@ -478,7 +479,7 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.close, input))
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_assign_issue',
       {
          description: 'Assign an issue by identifier or ID (null unassigns).',
@@ -487,7 +488,7 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.assign, input))
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_claim_issue',
       {
          description: 'Assign an issue (by identifier or ID) to me.',
@@ -496,7 +497,7 @@ export function createTriangleMcpServer(
       (input) => runIssueMutation(() => convex.mutation(api.issues.claim, input))
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_add_issue_comment',
       {
          description:
@@ -505,7 +506,7 @@ export function createTriangleMcpServer(
             issueId: z.string().min(1),
             body: z.string().min(1),
             kind: z.enum(['comment', 'triage-note']).optional(),
-            authorId: z.enum(['me', 'claude', 'codex', 'opencode', 'antigravity']).optional(),
+            replyTo: z.string().optional().describe('Comment ID to answer.'),
          },
       },
       (input) => run(() => convex.mutation(api.issues.addComment, input))
@@ -524,7 +525,7 @@ export function createTriangleMcpServer(
       (input) => run(() => convex.query(api.issues.activityAfterTriage, input))
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_attach_issue_artifact',
       {
          description: 'Attach an HTTP(S) artifact to an issue by identifier or ID.',
@@ -727,7 +728,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_add_issue_blocker',
       {
          description:
@@ -736,7 +737,7 @@ export function createTriangleMcpServer(
       },
       (input) => run(() => convex.mutation(api.issues.addBlocker, input))
    );
-   registerTool(
+   registerAuthoredTool(
       'triangle_remove_issue_blocker',
       {
          description: 'Remove a blocking relation between two issues (identifiers or IDs).',
@@ -962,14 +963,14 @@ export function createTriangleMcpServer(
       'triangle_get_document',
       {
          description:
-            'Read a document Markdown body and linked issues; pass updatedAt as expectedUpdatedAt when saving.',
+            'Read a document Markdown body, comments and linked issues; pass updatedAt as expectedUpdatedAt when saving.',
          inputSchema: { documentId: z.string().min(1) },
          annotations: { readOnlyHint: true },
       },
       (input) => run(() => convex.query(api.documents.get, input))
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_save_document',
       {
          description:
@@ -982,14 +983,19 @@ export function createTriangleMcpServer(
             expectedUpdatedAt: z.number().optional(),
          },
       },
-      ({ documentId, title, body, projectId, expectedUpdatedAt }) =>
+      ({ documentId, title, body, projectId, expectedUpdatedAt, source }) =>
          run(async () => {
             let savedId = documentId;
             if (!savedId) {
                if (!title || body === undefined) {
                   throw new Error('title and body are required to create a document.');
                }
-               savedId = await convex.mutation(api.documents.create, { title, body, projectId });
+               savedId = await convex.mutation(api.documents.create, {
+                  title,
+                  body,
+                  projectId,
+                  source,
+               });
             } else {
                if (body !== undefined && expectedUpdatedAt === undefined) {
                   throw new Error(
@@ -1002,11 +1008,63 @@ export function createTriangleMcpServer(
                   body,
                   projectId,
                   expectedUpdatedAt,
+                  source,
                });
             }
             const doc = await convex.query(api.documents.get, { documentId: savedId });
             if (!doc) return `doc ${savedId}`;
             return `doc ${doc.id} (${sanitizeInline(doc.title)}) | updatedAt:${doc.updatedAt}`;
+         })
+   );
+
+   registerAuthoredTool(
+      'triangle_comment_document',
+      {
+         description:
+            'Give your opinion on a document, or answer a comment, without editing it. Markdown. Returns comment ID.',
+         inputSchema: {
+            documentId: z.string().min(1),
+            body: z.string().min(1),
+            replyTo: z.string().optional().describe('Comment ID to answer.'),
+         },
+      },
+      (input) => run(() => convex.mutation(api.comments.addToDocument, input))
+   );
+
+   registerAuthoredTool(
+      'triangle_resolve_comment',
+      {
+         description:
+            'Resolve (or reopen with resolved:false) the thread of a document or issue comment.',
+         inputSchema: { commentId: z.string().min(1), resolved: z.boolean().default(true) },
+      },
+      (input) =>
+         run(async () => {
+            await convex.mutation(api.comments.setResolved, input);
+            return `comment ${input.commentId}: ${input.resolved ? 'resolved' : 'reopened'}`;
+         })
+   );
+
+   registerTool(
+      'triangle_get_history',
+      {
+         description:
+            'Who edited a document or issue description, and when. With version: what it changed, or its full text.',
+         inputSchema: {
+            target: z.string().min(1).describe('Document ID or issue identifier.'),
+            version: z.number().int().min(1).optional(),
+            format: z.enum(['diff', 'text']).optional(),
+         },
+         annotations: { readOnlyHint: true },
+      },
+      ({ target, version, format }) =>
+         run(async () => {
+            if (version === undefined) {
+               return formatHistoryText(await convex.query(api.textVersions.list, { target }));
+            }
+            const found = await convex.query(api.textVersions.get, { target, number: version });
+            if (!found) throw new Error(`Version ${version} not found.`);
+            return format === 'text' ? found.body : formatVersionDiff(found);
          })
    );
 
@@ -1112,7 +1170,7 @@ export function createTriangleMcpServer(
          })
    );
 
-   registerTool(
+   registerAuthoredTool(
       'triangle_promote_experiment',
       {
          description: 'Create a backlog issue from an experiment and mark it completed.',

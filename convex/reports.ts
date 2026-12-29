@@ -1,7 +1,8 @@
 import { v } from 'convex/values';
 import type { Doc } from './_generated/dataModel';
-import { mutation, type MutationCtx } from './_generated/server';
+import type { MutationCtx } from './_generated/server';
 import { appendReport, reportText, reportWeek } from '../lib/agent-report';
+import { authorOf, mutation, type AuthoredCtx } from './authorship';
 import { listIssueStatusOptions } from './issueStatusOptions';
 import { recordIssueActivity, transitionIssueStatus } from './issues';
 import { getProjectAttentionId, listOptions, toProjectHealth } from './projects';
@@ -13,7 +14,6 @@ const reportArgs = {
    humanAction: v.optional(v.union(v.string(), v.null())),
    links: v.optional(v.array(v.string())),
    health: v.optional(v.string()),
-   agent: v.optional(v.string()),
 };
 
 interface Report {
@@ -21,7 +21,6 @@ interface Report {
    status?: string;
    humanAction?: string | null;
    health?: string;
-   agent?: string;
 }
 
 function assertStatus(status: string | undefined, options: Array<{ id: string }>) {
@@ -41,7 +40,7 @@ async function findProject(ctx: MutationCtx, target: string) {
    );
 }
 
-async function reportIssue(ctx: MutationCtx, issue: Doc<'issues'>, report: Report) {
+async function reportIssue(ctx: AuthoredCtx, issue: Doc<'issues'>, report: Report) {
    if (report.health) throw new Error('Health belongs to a project report, not to an issue.');
    const options = await listIssueStatusOptions(ctx);
    assertStatus(report.status, options);
@@ -83,11 +82,13 @@ async function reportIssue(ctx: MutationCtx, issue: Doc<'issues'>, report: Repor
       .order('desc')
       .first();
    if (latestComment?.body !== report.text) {
+      const { actorId, source } = authorOf(ctx);
       await ctx.db.insert('issueComments', {
          issueId: issue._id,
          body: report.text,
          kind: 'comment',
-         authorId: report.agent ?? 'agent',
+         authorId: actorId,
+         source,
          createdAt: now,
          updatedAt: now,
       });

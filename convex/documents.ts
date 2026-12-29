@@ -1,6 +1,8 @@
 import { v } from 'convex/values';
 import type { Id } from './_generated/dataModel';
-import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { mutation } from './authorship';
+import { documentComment, documentRevision, listDocumentComments } from './comments';
 import {
    documentSummary,
    getDocumentContent,
@@ -10,6 +12,7 @@ import {
    summarizeDocument,
 } from './documentRecords';
 import { resolveProject } from './projects';
+import { latestVersion, recordVersion, summarizeVersion, versionSummary } from './textVersions';
 
 const MAX_LISTED = 500;
 const MAX_FOUND = 20;
@@ -169,19 +172,26 @@ export const get = query({
          issues: v.array(
             v.object({ id: v.id('issues'), identifier: v.string(), title: v.string() })
          ),
+         comments: v.array(documentComment),
+         revision: v.string(),
+         // Null for GitHub documents and for those nobody edited since the history exists.
+         latestVersion: v.union(versionSummary, v.null()),
       }),
       v.null()
    ),
    handler: async (ctx, { documentId }) => {
       const document = await findDocument(ctx, documentId);
       if (!document) return null;
-      const [summary, content, links] = await Promise.all([
+      const [summary, content, links, comments, revision, version] = await Promise.all([
          summarizeDocument(ctx, document),
          getDocumentContent(ctx, document._id),
          ctx.db
             .query('documentIssues')
             .withIndex('by_document_issue', (q) => q.eq('documentId', document._id))
             .collect(),
+         listDocumentComments(ctx, document._id),
+         documentRevision(ctx, document),
+         latestVersion(ctx, { documentId: document._id }),
       ]);
       const issues = await Promise.all(links.map((link) => ctx.db.get(link.issueId)));
       return {
@@ -190,6 +200,9 @@ export const get = query({
          issues: issues
             .filter((issue) => issue !== null)
             .map(({ _id, identifier, title }) => ({ id: _id, identifier, title })),
+         comments,
+         revision,
+         latestVersion: version && summarizeVersion(version),
       };
    },
 });
@@ -205,14 +218,16 @@ export const create = mutation({
    returns: v.id('documents'),
    handler: async (ctx, input) => {
       const now = Date.now();
+      const title = normalizeTitle(input.title);
       const documentId = await ctx.db.insert('documents', {
-         title: normalizeTitle(input.title),
+         title,
          source: 'triangle',
          projectId: await resolveProjectId(ctx, input.projectId ?? null),
          createdAt: now,
          updatedAt: now,
       });
       await saveDocumentContent(ctx, documentId, input.body);
+      await recordVersion(ctx, { documentId }, { next: { title, body: input.body }, now });
       if (input.issue) await linkIssue(ctx, documentId, input.issue);
       return documentId;
    },
@@ -234,12 +249,26 @@ export const update = mutation({
       if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== document.updatedAt) {
          throw new Error('This document changed after you opened it. Read it again before saving.');
       }
+      const now = Date.now();
+      const title = input.title === undefined ? document.title : normalizeTitle(input.title);
+      if (input.title !== undefined || input.body !== undefined) {
+         const body = (await getDocumentContent(ctx, document._id))?.body ?? '';
+         await recordVersion(
+            ctx,
+            { documentId: document._id },
+            {
+               previous: { title: document.title, body, writtenAt: document.updatedAt },
+               next: { title, body: input.body ?? body },
+               now,
+            }
+         );
+      }
       await ctx.db.patch(document._id, {
-         ...(input.title !== undefined ? { title: normalizeTitle(input.title) } : {}),
+         title,
          ...(input.projectId !== undefined
             ? { projectId: await resolveProjectId(ctx, input.projectId) }
             : {}),
-         updatedAt: Date.now(),
+         updatedAt: now,
       });
       if (input.body !== undefined) await saveDocumentContent(ctx, document._id, input.body);
       return null;
