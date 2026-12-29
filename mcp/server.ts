@@ -963,18 +963,27 @@ export function createTriangleMcpServer(
       'triangle_get_document',
       {
          description:
-            'Read a document Markdown body, comments and linked issues; pass updatedAt as expectedUpdatedAt when saving.',
-         inputSchema: { documentId: z.string().min(1) },
+            'Read a document body, comments and issues; pass updatedAt as expectedUpdatedAt when saving.',
+         inputSchema: {
+            documentId: z.string().min(1),
+            chart: z.string().optional().describe('From chart:name; returns its HTML and data.'),
+         },
          annotations: { readOnlyHint: true },
       },
-      (input) => run(() => convex.query(api.documents.get, input))
+      ({ documentId, chart }) =>
+         run(async () => {
+            if (!chart) return convex.query(api.documents.get, { documentId });
+            const html = await convex.query(api.documents.chart, { documentId, name: chart });
+            if (html === null) throw new Error(`Chart "${chart}" not found in this document.`);
+            return html;
+         })
    );
 
    registerAuthoredTool(
       'triangle_save_document',
       {
          description:
-            'Create (omit documentId) or edit a document; body replaces full text and needs expectedUpdatedAt. Write an article, not a chat reply. Returns one line.',
+            'Create (omit documentId) or edit; body replaces all and needs expectedUpdatedAt. An article, not a chat reply; a new round edits the same document.',
          inputSchema: {
             documentId: z.string().min(1).optional(),
             title: z
@@ -990,7 +999,7 @@ export function createTriangleMcpServer(
                .array(z.object({ name: z.string(), html: z.string() }))
                .optional()
                .describe(
-                  'Self-contained HTML (theme CSS variables, no network) shown where body says ![what it shows](chart:name). Include charts you made in the chat.'
+                  'HTML with theme CSS variables, no network; shown at ![what it shows](chart:name). Include those from the chat.'
                ),
             projectId: z.string().nullable().optional(),
             expectedUpdatedAt: z.number().optional(),
@@ -1036,7 +1045,7 @@ export function createTriangleMcpServer(
       'triangle_comment_document',
       {
          description:
-            'Give your opinion on a document, or answer a comment, without editing it. Markdown. Returns comment ID.',
+            'Give your opinion on a document, or answer a comment, without editing it. Markdown.',
          inputSchema: {
             documentId: z.string().min(1),
             body: z.string().min(1),
