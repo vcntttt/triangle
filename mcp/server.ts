@@ -121,6 +121,8 @@ const experimentStatusSchema = z.enum([
    'discarded',
 ]);
 
+const experimentCategorySchema = z.enum(['prompt', 'other']);
+
 const issueViewPatchSchema = z
    .object({
       viewType: z.enum(['list', 'grid', 'graph']),
@@ -1080,16 +1082,18 @@ export function createTriangleMcpServer(
       {
          title: 'Create or edit an experiment',
          description:
-            'Create an experiment (omit experimentId; it starts as idea) or edit its title, description, project, or status. Passing null clears description or project.',
+            'Create an experiment (omit experimentId; it starts as idea) or edit its fields. Put the exact text to paste into an agent in prompt (category prompt) and notes or source links in description. Passing null clears description, prompt or project.',
          inputSchema: {
             experimentId: z.string().min(1).optional(),
             title: z.string().min(1).optional(),
             description: z.string().nullable().optional(),
+            category: experimentCategorySchema.optional(),
+            prompt: z.string().nullable().optional(),
             projectId: z.string().nullable().optional(),
             status: experimentStatusSchema.optional(),
          },
       },
-      ({ experimentId, title, description, projectId, status }) =>
+      ({ experimentId, title, description, category, prompt, projectId, status }) =>
          run(async () => {
             const project =
                projectId === undefined ? {} : { projectId: projectId as Id<'projects'> | null };
@@ -1100,18 +1104,24 @@ export function createTriangleMcpServer(
                experiment = await convex.mutation(api.experiments.create, {
                   title,
                   description,
+                  category,
+                  prompt,
                   ...project,
                });
                id = experiment.id;
             } else if (
                title !== undefined ||
                description !== undefined ||
+               category !== undefined ||
+               prompt !== undefined ||
                projectId !== undefined
             ) {
                experiment = await convex.mutation(api.experiments.update, {
                   experimentId: id,
                   title,
                   description,
+                  category,
+                  prompt,
                   ...project,
                });
             }
@@ -1145,6 +1155,21 @@ export function createTriangleMcpServer(
                ...input,
                experimentId: experimentId as Id<'experiments'>,
                projectId: projectId as Id<'projects'> | null,
+            })
+         )
+   );
+
+   server.registerTool(
+      'triangle_delete_experiment',
+      {
+         title: 'Delete an experiment permanently',
+         annotations: { destructiveHint: true },
+         inputSchema: { experimentId: z.string().min(1) },
+      },
+      ({ experimentId }) =>
+         run(() =>
+            convex.mutation(api.experiments.remove, {
+               experimentId: experimentId as Id<'experiments'>,
             })
          )
    );

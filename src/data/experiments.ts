@@ -12,7 +12,10 @@ export function useExperimentCommands() {
    const setExperimentStatus = useMutation(api.experiments.setStatus);
    const promoteExperimentToIssue = useMutation(api.experiments.promoteToIssue);
 
+   const removeExperiment = useMutation(api.experiments.remove);
+
    return {
+      removeExperiment,
       createExperiment,
       updateExperiment,
       setExperimentStatus,

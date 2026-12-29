@@ -3,7 +3,7 @@ import type { Doc, Id } from './_generated/dataModel';
 import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import { createIssueRecord } from './issues';
 import { listIssueStatusOptions } from './issueStatusOptions';
-import { experimentStatus } from './schema';
+import { experimentCategory, experimentStatus } from './schema';
 
 // Bounds the list read; experiments are a personal backlog, so the newest slice is enough.
 const MAX_EXPERIMENTS = 200;
@@ -13,6 +13,8 @@ const experimentView = v.object({
    title: v.string(),
    description: v.union(v.string(), v.null()),
    status: experimentStatus,
+   category: experimentCategory,
+   prompt: v.union(v.string(), v.null()),
    projectId: v.union(v.id('projects'), v.null()),
    projectName: v.union(v.string(), v.null()),
    issueId: v.union(v.id('issues'), v.null()),
@@ -31,6 +33,8 @@ async function serializeExperiment(ctx: QueryCtx | MutationCtx, experiment: Doc<
       title: experiment.title,
       description: experiment.description ?? null,
       status: experiment.status,
+      category: experiment.category ?? ('other' as const),
+      prompt: experiment.prompt ?? null,
       projectId: experiment.projectId ?? null,
       projectName: project?.name ?? null,
       issueId: experiment.issueId ?? null,
@@ -73,6 +77,8 @@ export const create = mutation({
    args: {
       title: v.string(),
       description: v.optional(v.union(v.string(), v.null())),
+      category: v.optional(experimentCategory),
+      prompt: v.optional(v.union(v.string(), v.null())),
       projectId: v.optional(v.union(v.id('projects'), v.null())),
    },
    returns: experimentView,
@@ -82,6 +88,8 @@ export const create = mutation({
          title: normalizeTitle(input.title),
          description: input.description?.trim() || undefined,
          status: 'idea',
+         category: input.category ?? (input.prompt?.trim() ? 'prompt' : 'other'),
+         prompt: input.prompt?.trim() || undefined,
          projectId: input.projectId ?? undefined,
          createdAt: now,
          updatedAt: now,
@@ -91,12 +99,14 @@ export const create = mutation({
    },
 });
 
-// Omitted fields keep their stored value; null clears description or project.
+// Omitted fields keep their stored value; null clears description, prompt or project.
 export const update = mutation({
    args: {
       experimentId: v.id('experiments'),
       title: v.optional(v.string()),
       description: v.optional(v.union(v.string(), v.null())),
+      category: v.optional(experimentCategory),
+      prompt: v.optional(v.union(v.string(), v.null())),
       projectId: v.optional(v.union(v.id('projects'), v.null())),
    },
    returns: experimentView,
@@ -108,6 +118,8 @@ export const update = mutation({
          ...(input.description !== undefined
             ? { description: input.description?.trim() || undefined }
             : {}),
+         ...(input.category !== undefined ? { category: input.category } : {}),
+         ...(input.prompt !== undefined ? { prompt: input.prompt?.trim() || undefined } : {}),
          ...(input.projectId !== undefined ? { projectId: input.projectId ?? undefined } : {}),
          updatedAt: Date.now(),
       });
@@ -159,7 +171,9 @@ export const promoteToIssue = mutation({
       const title = normalizeTitle(input.title);
       const issue = await createIssueRecord(ctx, {
          title,
-         description: input.description?.trim() || undefined,
+         description:
+            [input.description?.trim(), experiment.prompt].filter(Boolean).join('\n\n') ||
+            undefined,
          status: defaultStatus.id,
          priority: 'no-priority',
          projectId: input.projectId ?? null,
@@ -174,5 +188,15 @@ export const promoteToIssue = mutation({
       });
 
       return serializeExperiment(ctx, await loadExperiment(ctx, experiment._id));
+   },
+});
+
+export const remove = mutation({
+   args: { experimentId: v.id('experiments') },
+   returns: v.null(),
+   handler: async (ctx, input) => {
+      const experiment = await loadExperiment(ctx, input.experimentId);
+      await ctx.db.delete(experiment._id);
+      return null;
    },
 });
