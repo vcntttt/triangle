@@ -19,15 +19,15 @@ async function createClient() {
    };
 }
 
-test('tools/list keeps all 55 direct tools while stripping JSON Schema noise', async () => {
+test('tools/list keeps all 56 direct tools while stripping JSON Schema noise', async () => {
    const { client, close } = await createClient();
    try {
       const { tools } = await client.listTools();
       const json = JSON.stringify(tools);
       const names = new Set(tools.map((tool) => tool.name));
 
-      // All 55 direct tools remain advertised (no dispatcher indirection or hidden tools).
-      assert.equal(tools.length, 55);
+      // All 56 direct tools remain advertised (no dispatcher indirection or hidden tools).
+      assert.equal(tools.length, 56);
       for (const expected of [
          'triangle_report',
          'triangle_workspace',
@@ -42,6 +42,7 @@ test('tools/list keeps all 55 direct tools while stripping JSON Schema noise', a
          'triangle_get_project',
          'triangle_list_documents',
          'triangle_save_document',
+         'triangle_delete_experiment',
       ]) {
          assert.ok(names.has(expected), `Expected direct tool ${expected} in tools/list`);
       }
