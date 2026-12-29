@@ -128,6 +128,8 @@ const experimentStatusSchema = z.enum([
    'discarded',
 ]);
 
+const experimentCategorySchema = z.enum(['prompt', 'other']);
+
 const issueViewPatchSchema = z
    .object({
       viewType: z.enum(['list', 'grid', 'graph']),
@@ -1029,16 +1031,19 @@ export function createTriangleMcpServer(
    registerTool(
       'triangle_save_experiment',
       {
-         description: 'Create (omit experimentId) or edit an experiment; null clears optionals.',
+         description:
+            'Create (omit experimentId) or edit an experiment; put agent text in prompt (category prompt), notes in description; null clears.',
          inputSchema: {
             experimentId: z.string().min(1).optional(),
             title: z.string().min(1).optional(),
             description: z.string().nullable().optional(),
+            category: experimentCategorySchema.optional(),
+            prompt: z.string().nullable().optional(),
             projectId: z.string().nullable().optional(),
             status: experimentStatusSchema.optional(),
          },
       },
-      ({ experimentId, title, description, projectId, status }) =>
+      ({ experimentId, title, description, category, prompt, projectId, status }) =>
          run(async () => {
             const project =
                projectId === undefined ? {} : { projectId: projectId as Id<'projects'> | null };
@@ -1049,18 +1054,24 @@ export function createTriangleMcpServer(
                experiment = await convex.mutation(api.experiments.create, {
                   title,
                   description,
+                  category,
+                  prompt,
                   ...project,
                });
                id = experiment.id;
             } else if (
                title !== undefined ||
                description !== undefined ||
+               category !== undefined ||
+               prompt !== undefined ||
                projectId !== undefined
             ) {
                experiment = await convex.mutation(api.experiments.update, {
                   experimentId: id,
                   title,
                   description,
+                  category,
+                  prompt,
                   ...project,
                });
             }
@@ -1095,6 +1106,21 @@ export function createTriangleMcpServer(
             });
             return `experiment ${promoted.id}: ${promoted.status}${promoted.issueIdentifier ? ` -> ${promoted.issueIdentifier}` : ''}`;
          })
+   );
+
+   registerTool(
+      'triangle_delete_experiment',
+      {
+         description: 'Permanently delete an experiment.',
+         annotations: { destructiveHint: true },
+         inputSchema: { experimentId: z.string().min(1) },
+      },
+      ({ experimentId }) =>
+         run(() =>
+            convex.mutation(api.experiments.remove, {
+               experimentId: experimentId as Id<'experiments'>,
+            })
+         )
    );
 
    registerTool(
