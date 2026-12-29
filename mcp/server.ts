@@ -304,7 +304,7 @@ export function createTriangleMcpServer(
       'triangle_list_issues',
       {
          description:
-            'Search issues by project (slug/key/id), query, labels, statuses, readyOnly, awaitingHuman, or ISO timestamps. Compact rows with open blockers only.',
+            'Search issues by project (slug/key/id), query, labels, statuses, readyOnly, awaitingHuman, or ISO timestamps. Excludes closed by default unless statuses/updated*/excludeClosed:false is set.',
          inputSchema: {
             projectId: z.string().optional(),
             project: z.string().optional().describe('Project slug, key, name, or ID.'),
@@ -325,7 +325,12 @@ export function createTriangleMcpServer(
       },
       ({ format, ...input }) =>
          run(async () => {
-            const rows = await convex.query(api.issues.search, input);
+            const excludeClosed =
+               input.excludeClosed ??
+               (input.statuses === undefined &&
+                  input.updatedAfter === undefined &&
+                  input.updatedBefore === undefined);
+            const rows = await convex.query(api.issues.search, { ...input, excludeClosed });
             if (format === 'text') {
                return formatIssueListText(rows, !(input.projectId || input.project));
             }
