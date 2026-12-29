@@ -4,10 +4,12 @@ import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/s
 import {
    documentSummary,
    getDocumentContent,
+   preloadDocumentProjects,
    removeDocumentCompletely,
    saveDocumentContent,
    summarizeDocument,
 } from './documentRecords';
+import { resolveProject } from './projects';
 
 const MAX_LISTED = 500;
 const MAX_FOUND = 20;
@@ -29,9 +31,9 @@ async function loadEditableDocument(ctx: MutationCtx, documentId: string) {
 
 async function resolveProjectId(ctx: MutationCtx, projectId: string | null) {
    if (projectId === null) return undefined;
-   const id = ctx.db.normalizeId('projects', projectId);
-   if (!id || !(await ctx.db.get(id))) throw new Error('Project not found.');
-   return id;
+   const project = await resolveProject(ctx, projectId);
+   if (!project) throw new Error('Project not found.');
+   return project._id;
 }
 
 // Agents and URLs know issues by identifier, the interface by id.
@@ -83,8 +85,12 @@ export const list = query({
    args: { projectId: v.optional(v.string()) },
    returns: v.array(documentSummary),
    handler: async (ctx, args) => {
-      const projectId = args.projectId ? ctx.db.normalizeId('projects', args.projectId) : undefined;
-      if (projectId === null) return [];
+      let projectId: Id<'projects'> | undefined;
+      if (args.projectId) {
+         const project = await resolveProject(ctx, args.projectId);
+         if (!project) return [];
+         projectId = project._id;
+      }
 
       const bySource = (source: 'triangle' | 'repository') =>
          (projectId
@@ -107,7 +113,9 @@ export const list = query({
       const byPath = fromRepositories.toSorted((left, right) =>
          (left.repositoryFile?.path ?? '').localeCompare(right.repositoryFile?.path ?? '')
       );
-      return Promise.all([...written, ...byPath].map((item) => summarizeDocument(ctx, item)));
+      const combined = [...written, ...byPath];
+      const projectCache = await preloadDocumentProjects(ctx, combined);
+      return Promise.all(combined.map((item) => summarizeDocument(ctx, item, projectCache)));
    },
 });
 
@@ -117,6 +125,8 @@ export const search = query({
    handler: async (ctx, args) => {
       const text = args.query.trim();
       if (!text) return [];
+      const projectFilter = args.projectId ? await resolveProject(ctx, args.projectId) : null;
+      if (args.projectId && !projectFilter) return [];
 
       const [byTitle, byBody] = await Promise.all([
          ctx.db
@@ -135,13 +145,14 @@ export const search = query({
       const documents = await Promise.all([...ids].map((id) => ctx.db.get(id)));
       const matches = documents
          .filter((document) => document !== null)
-         .filter((document) => !args.projectId || document.projectId === args.projectId)
+         .filter((document) => !projectFilter || document.projectId === projectFilter._id)
          .slice(0, MAX_FOUND);
 
+      const projectCache = await preloadDocumentProjects(ctx, matches);
       return Promise.all(
          matches.map(async (document) => {
             const [summary, content] = await Promise.all([
-               summarizeDocument(ctx, document),
+               summarizeDocument(ctx, document, projectCache),
                getDocumentContent(ctx, document._id),
             ]);
             return { ...summary, excerpt: excerptAround(content?.body ?? '', text) };
