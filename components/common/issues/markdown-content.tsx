@@ -10,11 +10,12 @@ import sql from 'highlight.js/lib/languages/sql';
 import typescript from 'highlight.js/lib/languages/typescript';
 import xml from 'highlight.js/lib/languages/xml';
 import yaml from 'highlight.js/lib/languages/yaml';
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { ElementType, ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import type { Token, Tokens } from 'marked';
 import { Copy, Hash } from 'lucide-react';
+import { ImageViewer, type ViewerImage } from '@/components/common/image-viewer';
 import { DocumentChart } from '@/components/common/documents/document-chart';
 import { chartNameFromHref } from '@/lib/document-charts';
 import { findLinkedDocument, resolveHref, type DocumentLinks } from '@/lib/document-links';
@@ -65,6 +66,7 @@ interface RenderOptions {
    baseUrl?: string;
    documentLinks?: DocumentLinks;
    documentId?: string;
+   onOpenImage?: (trigger: HTMLElement) => void;
 }
 
 const linkClassName = 'text-primary underline underline-offset-2 dark:text-foreground';
@@ -126,7 +128,8 @@ function renderInline(tokens: Token[] | undefined, options: RenderOptions): Reac
          case 'link':
             return (
                <MarkdownLink key={index} href={token.href} options={options}>
-                  {renderInline(token.tokens, options)}
+                  {/* An image inside a link follows the link. */}
+                  {renderInline(token.tokens, { ...options, onOpenImage: undefined })}
                </MarkdownLink>
             );
          case 'image': {
@@ -143,7 +146,8 @@ function renderInline(tokens: Token[] | undefined, options: RenderOptions): Reac
                   token.text
                );
             }
-            return (
+            const { onOpenImage } = options;
+            const image = (
                <img
                   key={index}
                   // GitHub serves the file itself under /raw/, and its page under /blob/.
@@ -153,6 +157,24 @@ function renderInline(tokens: Token[] | undefined, options: RenderOptions): Reac
                   referrerPolicy="no-referrer"
                   className="inline-block h-auto max-w-full rounded-md"
                />
+            );
+            if (!onOpenImage) return image;
+            return (
+               <button
+                  key={index}
+                  type="button"
+                  data-expand-image
+                  aria-label={`Expand image: ${token.text}`}
+                  // A description opens its editor when clicked, wherever the click lands.
+                  onClick={(event) => {
+                     event.stopPropagation();
+                     onOpenImage(event.currentTarget);
+                  }}
+                  onKeyDown={(event) => event.stopPropagation()}
+                  className="inline-block max-w-full cursor-zoom-in rounded-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+               >
+                  {image}
+               </button>
             );
          }
          case 'html':
@@ -298,9 +320,21 @@ function MarkdownList({ token, options }: { token: Tokens.List; options: RenderO
 }
 
 function MarkdownTable({ token, options }: { token: Tokens.Table; options: RenderOptions }) {
+   // A row of screenshots: same width for all, instead of following the length of each heading.
+   const isGallery =
+      token.rows.length > 0 &&
+      token.rows.every((row) =>
+         row.every((cell) => cell.tokens.length === 1 && cell.tokens[0].type === 'image')
+      );
    return (
       <div className="overflow-x-auto">
-         <table className="w-full border-collapse text-left text-sm leading-6">
+         <table
+            className={cn(
+               'w-full border-collapse text-left text-sm leading-6',
+               isGallery && 'table-fixed'
+            )}
+            style={isGallery ? { minWidth: `${token.header.length * 8.5}rem` } : undefined}
+         >
             <thead>
                <tr>
                   {token.header.map((cell, index) => (
@@ -437,8 +471,24 @@ export function MarkdownContent({
          ? 2 - Math.min(...tokens.map((token) => (token.type === 'heading' ? token.depth : 6)), 6)
          : 1;
 
+   const rootRef = useRef<HTMLDivElement>(null);
+   const [viewer, setViewer] = useState<{ images: ViewerImage[]; index: number } | null>(null);
+   const onOpenImage = (trigger: HTMLElement) => {
+      const triggers = [
+         ...(rootRef.current?.querySelectorAll<HTMLElement>('[data-expand-image]') ?? []),
+      ];
+      setViewer({
+         images: triggers.map((element) => {
+            const image = element.querySelector('img');
+            return { src: image?.src ?? '', name: image?.alt ?? '' };
+         }),
+         index: triggers.indexOf(trigger),
+      });
+   };
+
    return (
       <div
+         ref={rootRef}
          className={cn(
             'break-words text-foreground/90',
             variant === 'comment'
@@ -446,7 +496,18 @@ export function MarkdownContent({
                : 'space-y-5 text-[15px] leading-7'
          )}
       >
-         {renderBlocks(tokens, { variant, baseUrl, documentLinks, documentId }, { levelShift })}
+         {renderBlocks(
+            tokens,
+            { variant, baseUrl, documentLinks, documentId, onOpenImage },
+            { levelShift }
+         )}
+         {viewer ? (
+            <ImageViewer
+               images={viewer.images}
+               initialIndex={viewer.index}
+               onClose={() => setViewer(null)}
+            />
+         ) : null}
       </div>
    );
 }

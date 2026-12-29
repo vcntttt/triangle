@@ -10,7 +10,9 @@ test('model ids read as the names people use', () => {
       'anthropic/claude-fable-5-2[1m]': 'Fable 5.2',
       'gpt-6.3-astra': 'GPT-6.3 Astra',
       'gpt-5': 'GPT-5',
-      'kimi-k3': 'kimi-k3',
+      'gemini-4-neon': 'Gemini 4 Neon',
+      'google/gemini-4-5-flash': 'Gemini 4.5 Flash',
+      'kimi-k3': 'Kimi K3',
    };
    for (const [id, name] of Object.entries(names)) assert.equal(modelName(id), name);
 });

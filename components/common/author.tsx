@@ -17,6 +17,9 @@ const agents: Record<string, { name: string; vendor: ModelVendor }> = {
    'claude-code': { name: 'Claude', vendor: 'claude' },
    'codex': { name: 'Codex', vendor: 'openai' },
    'codex-cli': { name: 'Codex', vendor: 'openai' },
+   'antigravity': { name: 'Antigravity', vendor: 'google' },
+   'gemini': { name: 'Gemini', vendor: 'google' },
+   'gemini-cli': { name: 'Gemini', vendor: 'google' },
    'opencode': { name: 'OpenCode', vendor: 'other' },
 };
 

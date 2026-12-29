@@ -2,8 +2,8 @@
 
 import { useState, type RefObject } from 'react';
 import { Download, FileText, Paperclip, Trash2 } from 'lucide-react';
+import { ImageViewer } from '@/components/common/image-viewer';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 export interface IssueAttachmentItem {
    id: string;
@@ -40,7 +40,7 @@ export function IssueAttachments({
    onFilesSelected: (files: FileList | File[]) => void;
    onDelete: (attachmentId: string) => void;
 }) {
-   const [previewAttachment, setPreviewAttachment] = useState<IssueAttachmentItem | null>(null);
+   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
    const imageAttachments = attachments.filter(
       (item) => isImageType(item.contentType) && item.url !== null
@@ -104,7 +104,7 @@ export function IssueAttachments({
 
          {imageAttachments.length > 0 ? (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-               {imageAttachments.map((attachment) => (
+               {imageAttachments.map((attachment, index) => (
                   <div
                      key={attachment.id}
                      className="group relative overflow-hidden rounded-lg bg-muted/40"
@@ -112,7 +112,7 @@ export function IssueAttachments({
                      <button
                         type="button"
                         className="block aspect-video w-full overflow-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        onClick={() => setPreviewAttachment(attachment)}
+                        onClick={() => setPreviewIndex(index)}
                      >
                         <img
                            src={attachment.url ?? ''}
@@ -200,43 +200,16 @@ export function IssueAttachments({
             </div>
          ) : null}
 
-         <Dialog
-            open={previewAttachment !== null}
-            onOpenChange={(open) => {
-               if (!open) setPreviewAttachment(null);
-            }}
-         >
-            <DialogContent className="sm:max-w-4xl">
-               <DialogHeader>
-                  <DialogTitle className="truncate text-sm font-medium">
-                     {previewAttachment?.fileName}
-                  </DialogTitle>
-               </DialogHeader>
-               {previewAttachment?.url ? (
-                  <div className="flex flex-col gap-3">
-                     <img
-                        src={previewAttachment.url}
-                        alt={previewAttachment.fileName}
-                        className="max-h-[75vh] w-full rounded-md bg-muted/30 object-contain"
-                     />
-                     <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>{formatFileSize(previewAttachment.size)}</span>
-                        <Button variant="outline" size="xs" asChild>
-                           <a
-                              href={previewAttachment.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              download={previewAttachment.fileName}
-                           >
-                              <Download className="size-3.5" />
-                              Open / Download
-                           </a>
-                        </Button>
-                     </div>
-                  </div>
-               ) : null}
-            </DialogContent>
-         </Dialog>
+         {previewIndex === null ? null : (
+            <ImageViewer
+               images={imageAttachments.map((attachment) => ({
+                  src: attachment.url ?? '',
+                  name: `${attachment.fileName} · ${formatFileSize(attachment.size)}`,
+               }))}
+               initialIndex={previewIndex}
+               onClose={() => setPreviewIndex(null)}
+            />
+         )}
       </section>
    );
 }
