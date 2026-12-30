@@ -6,6 +6,8 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { z, type ZodRawShape } from 'zod';
 
+import { t3ThreadLink } from '../lib/t3-threads';
+
 // Validates ISO 8601 timestamps without emitting Zod v4's 285-char leap-year regex into JSON Schema.
 export const isoDateSchema = z
    .string()
@@ -20,10 +22,7 @@ export const agentSourceSchema = z.object({
       .refine((agent) => agent !== 'me', 'must name the agent, not the user'),
    model: z.string().trim().min(1),
    effort: z.string().trim().min(1).optional(),
-   thread: z
-      .string()
-      .regex(/^t3-thread:\/\/v2\/[\w-]+\/[\w-]+$/, 'must be a t3-thread:// link')
-      .optional(),
+   thread: z.string().regex(t3ThreadLink, 'must be a t3-thread:// link').optional(),
    threadTitle: z.string().optional(),
    subagent: z.string().optional(),
    verified: z.boolean().optional(),

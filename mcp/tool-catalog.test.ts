@@ -96,6 +96,10 @@ test('a signed write without a source explains how to sign it, and rejects a fal
       assert.match(await comment(link), /t3-thread/);
       // A signed one goes through to Convex, which is not there in this test.
       assert.match(await comment({ agent: 'claude', model: 'x' }), /connect|fetch/i);
+      for (const id of ['mcp:launch:cdb7641e', 'thread:delegated-task:command%3Amcp']) {
+         const thread = `t3-thread://v2/af421be3-3307/${id}`;
+         assert.match(await comment({ agent: 'claude', model: 'x', thread }), /connect|fetch/i);
+      }
    } finally {
       await close();
    }
