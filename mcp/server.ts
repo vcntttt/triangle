@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { api } from '../convex/_generated/api';
 import type { Id } from '../convex/_generated/dataModel';
+import { findSameSubject, reviewDocumentBody } from '../lib/document-review';
 import { normalizeInlineToken } from '../lib/issue-inline-tokens';
 import { isResolvedIssueStatus } from '../lib/issue-status';
 import { getEffectiveProjectHealth, type ProjectHealthId } from '../lib/project-health';
@@ -1008,6 +1009,10 @@ export function createTriangleMcpServer(
       ({ documentId, title, body, charts, projectId, expectedUpdatedAt, source }) =>
          run(async () => {
             let savedId = documentId;
+            const existing =
+               !documentId && projectId
+                  ? await convex.query(api.documents.list, { projectId })
+                  : [];
             if (!savedId) {
                if (!title || body === undefined) {
                   throw new Error('title and body are required to create a document.');
@@ -1037,7 +1042,18 @@ export function createTriangleMcpServer(
             }
             const doc = await convex.query(api.documents.get, { documentId: savedId });
             if (!doc) return `doc ${savedId}`;
-            return `doc ${doc.id} (${sanitizeInline(doc.title)}) | updatedAt:${doc.updatedAt}`;
+            const written = existing.filter((item) => item.source === 'triangle');
+            const notes = [
+               ...(body === undefined ? [] : reviewDocumentBody(doc.body)),
+               ...findSameSubject(doc.title, doc.project?.name ?? '', written).map(
+                  (item) =>
+                     `Similar document: ${item.id} (${sanitizeInline(item.title)}). If yours is a new round of it, move the text there and delete the one you just created.`
+               ),
+            ];
+            return [
+               `doc ${doc.id} (${sanitizeInline(doc.title)}) | updatedAt:${doc.updatedAt}`,
+               ...notes.map((note) => `Review: ${note}`),
+            ].join('\n');
          })
    );
 
